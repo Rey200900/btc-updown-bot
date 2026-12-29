@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>BTC Up/Down AI Pro</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      background: #000000;
+      color: #f4f4f5;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      touch-action: manipulation;
+    }
+    canvas { display: block; width: 100%; height: 260px; touch-action: none; }
+  </style>
+</head>
+<body class="min-h-screen bg-black text-zinc-100 flex flex-col">
+  <header class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between gap-2">
+    <div>
+      <div class="text-sm font-semibold tracking-tight">BTC Up/Down AI Pro</div>
+      <div id="price-meta" class="text-xs text-zinc-400">Cargando · SIM · LIVE</div>
+    </div>
+    <div class="flex items-center gap-2">
+      <select id="market-select" class="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs">
+        <option value="perp">PERP</option>
+        <option value="spot">SPOT</option>
+      </select>
+      <select id="interval-select" class="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs">
+        <option value="5m">5m</option>
+        <option value="15m" selected>15m</option>
+        <option value="1h">1h</option>
+        <option value="4h">4h</option>
+        <option value="1d">1d</option>
+      </select>
+    </div>
+  </header>
+
+  <main class="flex-1 p-4 space-y-4 max-w-2xl w-full mx-auto">
+    <section class="bg-zinc-950 border border-zinc-800 rounded-xl overflow-hidden">
+      <canvas id="chart" width="800" height="260"></canvas>
+    </section>
+
+    <section class="bg-zinc-950 border border-zinc-800 rounded-xl p-4 space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs uppercase tracking-wider text-zinc-400">Veredicto</span>
+        <button id="bell-btn" title="Enviar alerta a Telegram" class="text-xs px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700">
+          🔔 Alertar
+        </button>
+      </div>
+      <div id="verdict-text" class="text-sm text-zinc-200">
+        Listo para analizar. Riesgo máximo sugerido: 1% por operación.
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button id="analyze-btn" class="px-4 py-2 rounded-lg bg-emerald-500 text-black font-semibold text-sm hover:bg-emerald-400">
+          Ejecutar análisis
+        </button>
+        <button id="test-notify-btn" class="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-xs hover:bg-zinc-800">
+          Probar alerta Telegram
+        </button>
+      </div>
+    </section>
+
+    <section class="bg-zinc-950 border border-zinc-800 rounded-xl p-4 space-y-3">
+      <div class="text-xs uppercase tracking-wider text-zinc-400">Ajustes y Telegram</div>
+      <div id="tg-status" class="text-xs text-zinc-300">Modo navegador (sin Telegram)</div>
+      <label class="block text-xs text-zinc-400">
+        Backend URL
+        <input id="backend-url" type="url" placeholder="https://tu-servicio.onrender.com"
+          class="mt-1 w-full bg-zinc-900 border border-zinc-700 rounded px-3 py-2 text-xs text-zinc-100" />
+      </label>
+    </section>
+  </main>
+
+  <script>
+    const tg = window.Telegram?.WebApp || null;
+    let tgInitData = "";
+    let tgUser = null;
+
+    function initTelegram() {
+      if (!tg) return;
+      tg.ready();
+      tg.expand();
+      try {
+        tg.setHeaderColor("#000000");
+        tg.setBackgroundColor("#000000");
+      } catch (_) {}
+      tgInitData = tg.initData || "";
+      tgUser = tg.initDataUnsafe?.user || null;
+      const statusEl = document.getElementById("tg-status");
+      if (tgUser?.id) {
+        const handle = tgUser.username ? `@${tgUser.username}` : (tgUser.first_name || "Usuario");
+        statusEl.textContent = `Vinculado: ${handle} (ID: ${tgUser.id})`;
+      } else if (tgInitData) {
+        statusEl.textContent = "Telegram WebApp activo (initData listo)";
+      }
+    }
+
+    function haptic(type = "light") {
+      try { tg?.HapticFeedback?.impactOccurred(type); } catch (_) {}
+    }
+
+    const backendInput = document.getElementById("backend-url");
+    const savedBase = localStorage.getItem("btc_backend_url") || window.location.origin;
+    backendInput.value = savedBase.startsWith("http") ? savedBase : "";
+    backendInput.addEventListener("change", () => {
+      localStorage.setItem("btc_backend_url", backendInput.value.trim());
+    });
+
+    function getBaseUrl() {
+      const custom = backendInput.value.trim().replace(/\/+$/, "");
+      if (custom) return custom;
+      return window.location.origin.startsWith("http") ? window.location.origin : "";
+    }
+
+    function apiHeaders() {
+      const headers = { "Content-Type": "application/json" };
+      if (tgInitData) headers["X-Telegram-Init-Data"] = tgInitData;
+      return headers;
+    }
+
+    let closes = [];
+    let sourceLabel = "SIM · LIVE";
+
+    function drawChart() {
+      const canvas = document.getElementById("chart");
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      if (!closes.length) return;
+
+      const min = Math.min(...closes);
+      const max = Math.max(...closes);
+      const span = max - min || 1;
+
+      ctx.strokeStyle = "#10b981";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      closes.forEach((p, i) => {
+        const x = (i / Math.max(1, closes.length - 1)) * (w - 24) + 12;
+        const y = h - ((p - min) / span) * (h - 32) - 16;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    function runSimFallback() {
+      sourceLabel = "SIM · LIVE";
+      let p = closes.length ? closes[closes.length - 1] : 95000;
+      closes = Array.from({ length: 60 }, () => {
+        p = Math.max(1000, p + (Math.random() - 0.49) * 350);
+        return p;
+      });
+      drawChart();
+      document.getElementById("price-meta").textContent = `BTC ~$${Math.round(closes.at(-1))} · ${sourceLabel}`;
+    }
+
+    async function loadSnapshot() {
+      const market = document.getElementById("market-select").value;
+      const interval = document.getElementById("interval-select").value;
+      const baseUrl = getBaseUrl();
+
+      try {
+        if (baseUrl) {
+          const res = await fetch(`${baseUrl}/api/snapshot?market=${market}&interval=${interval}`, {
+            headers: apiHeaders()
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.klines) && data.klines.length) {
+              closes = data.klines.map(k => Number(k[4]));
+              sourceLabel = `${market.toUpperCase()} · LIVE`;
+              drawChart();
+              document.getElementById("price-meta").textContent = `BTC $${closes.at(-1).toFixed(1)} · ${sourceLabel}`;
+              return;
+            }
+          }
+        }
+        const directUrl = market === "spot"
+          ? `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${interval}&limit=60`
+          : `https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=${interval}&limit=60`;
+        const r = await fetch(directUrl);
+        if (!r.ok) throw new Error("fetch failed");
+        const klines = await r.json();
+        closes = klines.map(k => Number(k[4]));
+        sourceLabel = `${market.toUpperCase()} · DIRECT`;
+        drawChart();
+        document.getElementById("price-meta").textContent = `BTC $${closes.at(-1).toFixed(1)} · ${sourceLabel}`;
+      } catch (_) {
+        runSimFallback();
+      }
+    }
+
+    function runAnalysis() {
+      haptic("light");
+      if (closes.length < 10) return;
+      const last = closes.at(-1);
+      const prev = closes.at(-10);
+      const deltaPct = ((last - prev) / prev) * 100;
+      const bias = deltaPct >= 0 ? "UP (Alcista)" : "DOWN (Bajista)";
+      document.getElementById("verdict-text").textContent =
+        `Sesgo ${bias} (${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(2)}% en 10 velas) · Fuente: ${sourceLabel} · Tope 1% riesgo.`;
+    }
+
+    async function sendNotify(msg) {
+      haptic("medium");
+      const baseUrl = getBaseUrl();
+      const verdictEl = document.getElementById("verdict-text");
+      if (!baseUrl) {
+        verdictEl.textContent = "Configura Backend URL en Ajustes para enviar alertas.";
+        return;
+      }
+      if (!tgInitData) {
+        verdictEl.textContent = "Abre la Mini App desde Telegram para enviar X-Telegram-Init-Data.";
+        return;
+      }
+      try {
+        const res = await fetch(`${baseUrl}/api/notify`, {
+          method: "POST",
+          headers: apiHeaders(),
+          body: JSON.stringify({ text: msg })
+        });
+        const data = await res.json().catch(() => ({}));
+        verdictEl.textContent = res.ok
+          ? "Alerta enviada a tu chat de Telegram."
+          : `Error de alerta: ${data.error || res.status}`;
+      } catch (e) {
+        verdictEl.textContent = `Error de red: ${e.message}`;
+      }
+    }
+
+    document.getElementById("market-select").addEventListener("change", () => { haptic("light"); loadSnapshot(); });
+    document.getElementById("interval-select").addEventListener("change", () => { haptic("light"); loadSnapshot(); });
+    document.getElementById("analyze-btn").addEventListener("click", runAnalysis);
+    document.getElementById("bell-btn").addEventListener("click", () =>
+      sendNotify(document.getElementById("verdict-text").textContent)
+    );
+    document.getElementById("test-notify-btn").addEventListener("click", () =>
+      sendNotify("Prueba de alerta desde BTC Up/Down AI Pro Mini App.")
+    );
+
+    initTelegram();
+    loadSnapshot();
+    setInterval(loadSnapshot, 10000);
+  </script>
+</body>
+</html>
