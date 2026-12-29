@@ -369,4 +369,85 @@
       document.getElementById('bookVal').textContent = `${bidsPct}% / ${asksPct}%`;
 
       document.getElementById('reasonsList').innerHTML = [
-        `Motor: <strong>${document.getElementById('strategySel').v
+        `Motor: <strong>${document.getElementById('strategySel').value}</strong> en <strong>${market} ${tf}</strong>.`,
+        `Estructura: ${isUp ? 'máximos/mínimos crecientes (HH/HL)' : 'máximos/mínimos decrecientes (LH/LL)'} con RSI en ${rsi.toFixed(1)}.`,
+        `Invalidación: cierre de vela ${tf} por ${isUp ? 'debajo de ' + fmt(stop) : 'encima de ' + fmt(stop)} (riesgo sugerido 1%).`
+      ].map(x => `<li>${x}</li>`).join('');
+
+      document.getElementById('upProb').textContent = upProb + '%';
+      document.getElementById('downProb').textContent = downProb + '%';
+      document.getElementById('updownNote').textContent = `Confluencia ${confluence}/100 · Objetivo ${fmt(target)} · Stop ${fmt(stop)}.`;
+
+      lastSignal = { dir, conf, confluence, entry: fmt(entry), target: fmt(target), stop: fmt(stop) };
+
+      const list = JSON.parse(localStorage.getItem(histKey) || '[]');
+      list.unshift({
+        dir, tf, market, prob: conf, confluence, price: fmt(entry),
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      });
+      localStorage.setItem(histKey, JSON.stringify(list.slice(0, 25)));
+      renderHist();
+    }
+
+    function renderHist() {
+      const list = JSON.parse(localStorage.getItem(histKey) || '[]');
+      const el = document.getElementById('histList');
+      if (!list.length) { el.textContent = 'Sin análisis guardados todavía.'; return; }
+      el.innerHTML = list.map(item => `
+        <div class="flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2">
+          <div>
+            <span class="font-bold ${item.dir === 'SUBIR' ? 'text-emerald-400' : 'text-rose-400'}">${item.dir}</span>
+            <span class="text-zinc-300 ml-1.5">${item.tf} · ${item.market} · ${item.price}</span>
+          </div>
+          <div class="text-zinc-400 font-mono">${item.prob}% · C${item.confluence || '--'} · ${item.time}</div>
+        </div>
+      `).join('');
+    }
+
+    document.querySelectorAll('.mkt-btn').forEach(b => b.onclick = () => {
+      market = b.dataset.market;
+      document.querySelectorAll('.mkt-btn').forEach(x => x.className = 'mkt-btn px-2 py-1 rounded-md text-zinc-400');
+      b.className = 'mkt-btn px-2 py-1 rounded-md bg-amber-400 text-black font-semibold';
+      fetchMarket();
+    });
+    document.querySelectorAll('.tf-btn').forEach(b => b.onclick = () => {
+      tf = b.dataset.tf;
+      document.querySelectorAll('.tf-btn').forEach(x => x.className = 'tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300');
+      b.className = 'tf-btn py-1.5 rounded-lg bg-white text-black font-semibold';
+      fetchMarket();
+    });
+    document.querySelectorAll('.tab-btn').forEach(b => b.onclick = () => {
+      document.querySelectorAll('.tab-btn').forEach(x => x.classList.remove('tab-active'));
+      b.classList.add('tab-active');
+      ['analisis', 'updown', 'historial'].forEach(t => document.getElementById('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
+    });
+    document.getElementById('btnAnalyze').onclick = runAnalysis;
+    document.getElementById('btnClearHist').onclick = () => { localStorage.removeItem(histKey); renderHist(); };
+    document.getElementById('btnAlert').onclick = async () => {
+      const base = backendInput.value.replace(/\/+$/, '');
+      const s = lastSignal;
+      const text = s
+        ? `BTC Up/Down AI Pro (${market} ${tf}) → ${s.dir} (${s.conf}% · C${s.confluence}/100) | Ent: ${s.entry} · Obj: ${s.target} · SL: ${s.stop}`
+        : `BTC Up/Down AI Pro (${market} ${tf}) — Precio: $${lastPrice.toFixed(2)}`;
+      try {
+        const r = await fetch(base + '/api/notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ initData: tg?.initData || '', chatId: user?.id, text })
+        });
+        alert(r.ok ? 'Alerta enviada a Telegram.' : 'No se pudo enviar la alerta.');
+      } catch { alert('Error de red al contactar el backend.'); }
+    };
+
+    setInterval(() => {
+      const s = tfSeconds[tf];
+      const rem = s - (Math.floor(Date.now() / 1000) % s);
+      document.getElementById('countdownTxt').textContent = `${String(Math.floor(rem / 60)).padStart(2, '0')}:${String(rem % 60).padStart(2, '0')}`;
+    }, 1000);
+
+    fetchMarket().then(runAnalysis);
+    setInterval(fetchMarket, 15000);
+    renderHist();
+  </script>
+</body>
+</html>
