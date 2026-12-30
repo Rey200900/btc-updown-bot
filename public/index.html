@@ -7,20 +7,38 @@
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
-    body { background:#06070a; color:#f3f4f6; font-family:system-ui,-apple-system,sans-serif; padding-bottom:96px; }
-    .card { background:#0e1015; border:1px solid #1d222e; border-radius:20px; }
+    html { scroll-behavior: smooth; -webkit-tap-highlight-color: transparent; }
+    body {
+      background:#06070a;
+      color:#f3f4f6;
+      font-family:system-ui,-apple-system,sans-serif;
+      padding-bottom:96px;
+      overscroll-behavior-y:contain;
+      -webkit-overflow-scrolling:touch;
+    }
+    .card {
+      background:#0e1015;
+      border:1px solid #1d222e;
+      border-radius:20px;
+      contain:layout style;
+      content-visibility:auto;
+      contain-intrinsic-size:auto 160px;
+    }
+    .sticky-hdr { transform:translateZ(0); will-change:transform; }
     .tab-active { color:#fff; border-bottom:2px solid #fff; }
-    @keyframes pulseBar { 0%{width:15%} 50%{width:78%} 100%{width:96%} }
-    .scan-bar { animation: pulseBar 0.9s ease-in-out infinite; }
+    @keyframes pulseBar { 0%{transform:translateX(-65%)} 50%{transform:translateX(15%)} 100%{transform:translateX(95%)} }
+    .scan-bar { width:55%; will-change:transform; animation:pulseBar 0.9s ease-in-out infinite; }
+    #candlesCanvas { transform:translateZ(0); will-change:contents; }
+    button, select, input { touch-action:manipulation; }
   </style>
 </head>
 <body>
-  <header class="sticky top-0 z-20 bg-[#06070a]/95 backdrop-blur border-b border-[#181c26] px-4 py-3 flex items-center justify-between">
+  <header class="sticky-hdr sticky top-0 z-20 bg-[#06070a]/95 backdrop-blur border-b border-[#181c26] px-4 py-3 flex items-center justify-between">
     <div class="flex items-center gap-2">
       <span class="font-semibold text-sm">BTC Up/Down AI Pro</span>
       <span id="tgBadge" class="text-[11px] px-2 py-0.5 rounded-full bg-[#151922] text-zinc-300">Modo navegador</span>
     </div>
-    <button id="btnAlert" class="text-xs px-3 py-1.5 rounded-lg bg-[#181d29] hover:bg-[#22293a] border border-[#2c3448]">Alertar</button>
+    <button id="btnAlert" class="text-xs px-3 py-1.5 rounded-lg bg-[#181d29] hover:bg-[#22293a] border border-[#2c3448] transition-colors duration-150">Alertar</button>
   </header>
 
   <main class="max-w-xl mx-auto p-3 space-y-3">
@@ -54,7 +72,7 @@
         </div>
         <div class="text-right">
           <div class="text-[10px] uppercase tracking-wider text-zinc-400">Cierre <span id="tfLabel">15m</span></div>
-          <div id="countdownTxt" class="text-2xl font-mono font-bold text-rose-400">--:--</div>
+          <div id="countdownTxt" class="text-2xl font-mono font-bold text-rose-400 tabular-nums">--:--</div>
         </div>
       </div>
 
@@ -225,7 +243,7 @@
     </details>
   </main>
 
-  <div class="fixed bottom-0 inset-x-0 bg-[#06070a]/95 backdrop-blur border-t border-[#181c26] p-3">
+  <div class="fixed bottom-0 inset-x-0 bg-[#06070a]/95 backdrop-blur border-t border-[#181c26] p-3 transform translate-z-0">
     <div class="max-w-xl mx-auto flex items-center gap-2">
       <select id="strategySel" class="bg-[#141821] border border-[#272f40] rounded-xl px-2.5 py-3 text-xs text-zinc-200">
         <option value="MTF Confluencia">MTF Confluencia</option>
@@ -238,7 +256,7 @@
         <option value="120">Esperar 2m</option>
         <option value="180" selected>Esperar 3m</option>
       </select>
-      <button id="btnAnalyze" class="flex-1 bg-white text-black font-semibold rounded-xl py-3 text-sm active:scale-[0.99]">
+      <button id="btnAnalyze" class="flex-1 bg-white text-black font-semibold rounded-xl py-3 text-sm active:scale-[0.99] transition-transform duration-100">
         Ejecutar análisis
       </button>
     </div>
@@ -269,8 +287,8 @@
     const tickBuffer = [];
     const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v10_1';
-    const LEARN_KEY = 'btc_bot_learning_v3_1';
+    const histKey = 'btc_updown_hist_pro_v10_2';
+    const LEARN_KEY = 'btc_bot_learning_v3_2';
 
     const lowSpec = () => Boolean(navigator.deviceMemory && navigator.deviceMemory <= 4) || Boolean(navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
     const perfCapDpr = () => Math.min(window.devicePixelRatio || 1, lowSpec() ? 1.25 : 2);
@@ -359,7 +377,7 @@
 
     function analyzePrevCandles(bars) {
       const prev = bars.slice(-6, -1);
-      if (!prev.length) return { bias: 'NEUTRAL', streak: 0, avgRange: 60 };
+      if (!prev.length) return { bias: 'NEUTRAL', streak: 0, avgRange: 60, upRatio: 0.5 };
       const ups = prev.filter(b => b.c >= b.o).length;
       const downs = prev.length - ups;
       const avgRange = prev.reduce((a, b) => a + (b.h - b.l), 0) / prev.length;
@@ -368,7 +386,7 @@
       for (let i = prev.length - 1; i >= 0; i--) {
         if ((prev[i].c >= prev[i].o) === lastDir) streak++; else break;
       }
-      return { bias: ups > downs ? 'UP' : downs > ups ? 'DOWN' : 'NEUTRAL', streak, avgRange };
+      return { bias: ups > downs ? 'UP' : downs > ups ? 'DOWN' : 'NEUTRAL', streak, avgRange, upRatio: ups / prev.length };
     }
 
     function calcBounceRisk(bars, dir, rsi, vwap) {
@@ -396,13 +414,17 @@
 
     function activateTrade(setup, entryPrice) {
       const atr = setup.atr, isUp = setup.dir === 'SUBIR';
-      const target = isUp ? entryPrice + atr * 1.05 : entryPrice - atr * 1.05;
+      const mult = setup.tactical ? 0.72 : 1.05;
+      const target = isUp ? entryPrice + atr * mult : entryPrice - atr * mult;
       const stop = isUp ? entryPrice - atr * 1.15 : entryPrice + atr * 1.15;
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
       activeTrade = { dir: setup.dir, entry: entryPrice, target, stop, candleCloseAt: setup.candleCloseAt, peakPnlPct: 0 };
       document.getElementById('entryTxt').textContent = fmt(entryPrice);
-      document.getElementById('targetOpTxt').textContent = fmt(target);
-      document.getElementById('stopTxt').textContent = fmt(stop);
+      const tEl = document.getElementById('targetOpTxt'), sEl = document.getElementById('stopTxt');
+      tEl.className = 'text-sm font-mono font-bold text-emerald-300 mt-0.5';
+      sEl.className = 'text-sm font-mono font-bold text-rose-300 mt-0.5';
+      tEl.textContent = fmt(target);
+      sEl.textContent = fmt(stop);
       recordSignalForLearning(setup.dir, setup.tf, entryPrice, target, stop, setup.candleCloseAt, setup.waitSec || 0, setup.rvol ?? 1);
       renderLearningSummary();
       lastSignal = { dir: setup.dir, conf: setup.conf, confluence: setup.confluence, entry: fmt(entryPrice), target: fmt(target), stop: fmt(stop) };
@@ -727,7 +749,7 @@
       ]);
       updateStats(); scheduleDraw(); renderRecentCloses();
       scanStep.textContent = 'Activando verificadores silenciosos y gatillo...';
-      await sleep(300);
+      await sleep(220);
 
       const cur = results[tf] || scoreBars(candles, tf), prevInfo = analyzePrevCandles(candles);
       const weights = document.getElementById('strategySel').value === 'Scalp 5m / Flujo'
@@ -747,10 +769,20 @@
       const rect = silentRectifier(rawDir);
 
       const upProb = Math.max(15, Math.min(88, Math.round(50 + weighted * 1.45))), downProb = 100 - upProb;
-      const isNeutral = (aligned < 2 && Math.abs(weighted) < 12) || (bounce.penalty >= 22 && cur.rvol < 1.1) || rect.passes === 0;
-      const dir = isNeutral ? 'ESPERAR' : rawDir, isUp = dir === 'SUBIR';
-      const conf = isNeutral ? 50 : Math.max(48, Math.min(92, Math.max(upProb, downProb) - bounce.penalty));
-      const confluence = Math.min(98, Math.max(35, Math.round(aligned * 26 + Math.min(20, Math.abs(weighted)) - bounce.penalty * 0.5)));
+      const h1Dir = results['1h']?.dir;
+      const balanceBias = upProb >= 60 ? 'UP' : downProb <= 40 ? 'DOWN' : null;
+      const rsiMid = cur.rsi >= 46 && cur.rsi <= 58;
+      const canTactical = aligned === 1 && h1Dir && balanceBias === h1Dir && rsiMid && bounce.penalty < 22;
+
+      const hardNeutral = (aligned < 2 && Math.abs(weighted) < 12 && !canTactical) || (bounce.penalty >= 22 && cur.rvol < 1.1) || (rect.passes === 0 && !canTactical);
+      const isTactical = !hardNeutral && canTactical;
+      const dir = hardNeutral ? 'ESPERAR' : rawDir, isUp = dir === 'SUBIR';
+      const conf = hardNeutral
+        ? 50
+        : isTactical
+          ? Math.max(56, Math.min(62, Math.round(Math.max(upProb, downProb) - bounce.penalty * 0.4)))
+          : Math.max(48, Math.min(92, Math.max(upProb, downProb) - bounce.penalty));
+      const confluence = Math.min(98, Math.max(35, Math.round(aligned * 26 + (isTactical ? 10 : 0) + Math.min(20, Math.abs(weighted)) - bounce.penalty * 0.5)));
 
       const atr = Math.max(lastPrice * 0.0018, cur.atr || 60);
       const waitSec = Number(document.getElementById('waitSel').value || 0);
@@ -758,37 +790,51 @@
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
 
       const card = document.getElementById('signalCard');
-      card.className = isNeutral
+      card.className = hardNeutral
         ? 'rounded-2xl p-4 border border-amber-500/40 bg-gradient-to-b from-amber-950/45 to-[#0e1015] space-y-3'
         : isUp ? 'rounded-2xl p-4 border border-emerald-500/40 bg-gradient-to-b from-emerald-950/65 to-[#0e1015] space-y-3'
                : 'rounded-2xl p-4 border border-rose-500/40 bg-gradient-to-b from-rose-950/70 to-[#0e1015] space-y-3';
 
       document.getElementById('confluencePill').textContent = `Confluencia ${confluence}/100`;
-      document.getElementById('regimePill').textContent = `ALINEACIÓN ${aligned}/3 MTF`;
+      document.getElementById('regimePill').textContent = isTactical ? `TÁCTICA · ${aligned}/3 MTF` : `ALINEACIÓN ${aligned}/3 MTF`;
       document.getElementById('confTxt').textContent = conf + '%';
       const dirEl = document.getElementById('dirTxt');
       dirEl.textContent = dir;
-      dirEl.className = 'text-3xl font-extrabold tracking-tight ' + (isNeutral ? 'text-amber-300' : isUp ? 'text-emerald-400' : 'text-rose-400');
+      dirEl.className = 'text-3xl font-extrabold tracking-tight ' + (hardNeutral ? 'text-amber-300' : isUp ? 'text-emerald-400' : 'text-rose-400');
       document.getElementById('bounceRiskTxt').textContent = bounce.label;
 
-      if (!isNeutral && waitSec > 0) {
+      if (!hardNeutral && waitSec > 0) {
         const triggerPrice = isUp ? lastPrice - atr * 0.35 : lastPrice + atr * 0.35;
-        pendingSetup = { dir, tf, atr, rvol: cur.rvol, conf, confluence, initialPrice: lastPrice, triggerPrice, waitSec, waitUntil: Date.now() + waitSec * 1000, candleCloseAt, extensions: 0 };
+        pendingSetup = { dir, tf, atr, rvol: cur.rvol, conf, confluence, tactical: isTactical, initialPrice: lastPrice, triggerPrice, waitSec, waitUntil: Date.now() + waitSec * 1000, candleCloseAt, extensions: 0 };
         activeTrade = null;
         document.getElementById('entryTxt').textContent = fmt(triggerPrice);
-        document.getElementById('targetOpTxt').textContent = fmt(isUp ? triggerPrice + atr * 1.05 : triggerPrice - atr * 1.05);
+        const mult = isTactical ? 0.72 : 1.05;
+        document.getElementById('targetOpTxt').textContent = fmt(isUp ? triggerPrice + atr * mult : triggerPrice - atr * mult);
         document.getElementById('stopTxt').textContent = fmt(isUp ? triggerPrice - atr * 1.15 : triggerPrice + atr * 1.15);
       } else {
         pendingSetup = null;
-        if (!isNeutral) activateTrade({ dir, tf, atr, rvol: cur.rvol, conf, confluence, candleCloseAt, waitSec: 0 }, lastPrice);
-        else { activeTrade = null; document.getElementById('entryTxt').textContent = fmt(lastPrice); }
+        if (!hardNeutral) {
+          activateTrade({ dir, tf, atr, rvol: cur.rvol, conf, confluence, tactical: isTactical, candleCloseAt, waitSec: 0 }, lastPrice);
+        } else {
+          activeTrade = null;
+          const refDir = h1Dir === 'DOWN' ? 'BAJAR' : 'SUBIR';
+          const refUp = refDir === 'SUBIR';
+          document.getElementById('entryTxt').textContent = fmt(lastPrice);
+          const tEl = document.getElementById('targetOpTxt'), sEl = document.getElementById('stopTxt');
+          tEl.className = 'text-sm font-mono font-bold text-emerald-300/45 mt-0.5';
+          sEl.className = 'text-sm font-mono font-bold text-rose-300/45 mt-0.5';
+          tEl.textContent = fmt(refUp ? lastPrice + atr * 0.65 : lastPrice - atr * 0.65) + ' (ref)';
+          sEl.textContent = fmt(refUp ? lastPrice - atr * 0.9 : lastPrice + atr * 0.9) + ' (ref)';
+        }
       }
 
-      document.getElementById('thesisTxt').textContent = isNeutral
-        ? `Verificadores en cautela (${bounce.label}) o MTF dividido (${aligned}/3). Mejor esperar.`
-        : waitSec > 0
-          ? `Rastreando vela: espera ${waitSec}s o retroceso a ${fmt(pendingSetup.triggerPrice)} con rectificación activa.`
-          : `Tesis ${dir} fijada en ${fmt(lastPrice)} (${aligned}/3 MTF · RVOL ${cur.rvol.toFixed(2)}x).`;
+      document.getElementById('thesisTxt').textContent = hardNeutral
+        ? `Verificadores en cautela (${bounce.label}) o MTF dividido (${aligned}/3) sin respaldo 1h/balance. Referencias visibles.`
+        : isTactical
+          ? `Entrada táctica ${dir} respaldada por 1h y balance (${upProb}% UP) con RSI ${cur.rsi.toFixed(1)}. Objetivo acotado.`
+          : waitSec > 0
+            ? `Rastreando vela: espera ${waitSec}s o retroceso a ${fmt(pendingSetup.triggerPrice)} con rectificación activa.`
+            : `Tesis ${dir} fijada en ${fmt(lastPrice)} (${aligned}/3 MTF · RVOL ${cur.rvol.toFixed(2)}x).`;
 
       document.getElementById('rsiVal').textContent = cur.rsi.toFixed(1);
       document.getElementById('macdVal').textContent = (cur.hist >= 0 ? '+' : '') + cur.hist.toFixed(1);
@@ -803,7 +849,7 @@
       document.getElementById('reasonsList').innerHTML = [
         `Velas previas (5): racha de <strong>${prevInfo.streak}</strong> · rango medio <strong>$${Math.round(prevInfo.avgRange)}</strong>.`,
         `VWAP: <strong>${fmt(cur.vwap)}</strong> · Rebote: <strong>${bounce.label}</strong> · Memoria: <strong>${adaptMult.toFixed(2)}x</strong>.`,
-        `Espera configurada: <strong>${waitSec ? waitSec + 's con rectificación silenciosa' : 'inmediata'}</strong>.`
+        `Modo: <strong>${isTactical ? 'Táctico (1h+balance)' : waitSec ? waitSec + 's con rectificación silenciosa' : 'inmediata'}</strong>.`
       ].map(x => `<li>${x}</li>`).join('');
 
       document.getElementById('upProb').textContent = upProb + '%'; document.getElementById('downProb').textContent = downProb + '%';
@@ -818,7 +864,7 @@
 
       updateLiveTradeMonitor();
       const list = JSON.parse(localStorage.getItem(histKey) || '[]');
-      list.unshift({ dir, tf, market, prob: conf, confluence, rvol: cur.rvol, waitSec, price: fmt(lastPrice), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
+      list.unshift({ dir, isNote: hardNeutral, tactical: isTactical, tf, market, prob: conf, confluence, rvol: cur.rvol, waitSec, price: fmt(lastPrice), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
       localStorage.setItem(histKey, JSON.stringify(list.slice(0, 25)));
       renderHist(); scanBox.classList.add('hidden'); isAnalyzing = false;
     }
@@ -828,7 +874,7 @@
       if (!list.length) { el.textContent = 'Sin análisis guardados todavía.'; return; }
       el.innerHTML = list.map(item => {
         const volTag = (item.rvol ?? 1) < 0.8 ? '<span class="text-amber-300 ml-1">· RVOL bajo</span>' : '';
-        const modeTag = (item.waitSec || 0) > 0 ? `E${Math.round(item.waitSec / 60)}m` : 'YA';
+        const modeTag = item.isNote ? 'NOTA' : (item.tactical ? 'TÁC' : ((item.waitSec || 0) > 0 ? `E${Math.round(item.waitSec / 60)}m` : 'YA'));
         return `<div class="flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2">
           <div><span class="font-bold ${item.dir === 'SUBIR' ? 'text-emerald-400' : item.dir === 'BAJAR' ? 'text-rose-400' : 'text-amber-300'}">${item.dir}</span> <span class="text-zinc-300 ml-1.5">${item.tf} · ${modeTag} · ${item.price}</span>${volTag}</div>
           <div class="text-zinc-400 font-mono">${item.prob}% · C${item.confluence || '--'} · ${item.time}</div>
