@@ -121,12 +121,12 @@
 
         <div id="dirTxt" class="text-3xl font-extrabold tracking-tight">LISTO</div>
         <div id="thesisTxt" class="text-sm text-zinc-200 leading-relaxed">
-          Pulsa <strong>Ejecutar análisis</strong> para fijar una tesis de vela con filtro anti-rebote y monitoreo hasta el cierre.
+          Elige ventana de espera (ej. <strong>Esperar 2m</strong>) y pulsa <strong>Ejecutar análisis</strong> para rastrear velas previas y confirmar el punto de entrada.
         </div>
 
         <div class="grid grid-cols-3 gap-2 pt-1">
           <div class="rounded-xl bg-black/35 border border-white/10 p-2.5">
-            <div class="text-[10px] text-zinc-400">Entrada fija</div>
+            <div class="text-[10px] text-zinc-400">Entrada / Gatillo</div>
             <div id="entryTxt" class="text-sm font-mono font-bold text-white mt-0.5">$--,---</div>
           </div>
           <div class="rounded-xl bg-black/35 border border-white/10 p-2.5">
@@ -219,10 +219,16 @@
 
   <div class="fixed bottom-0 inset-x-0 bg-[#06070a]/95 backdrop-blur border-t border-[#181c26] p-3">
     <div class="max-w-xl mx-auto flex items-center gap-2">
-      <select id="strategySel" class="bg-[#141821] border border-[#272f40] rounded-xl px-3 py-3 text-xs text-zinc-200">
+      <select id="strategySel" class="bg-[#141821] border border-[#272f40] rounded-xl px-2.5 py-3 text-xs text-zinc-200">
         <option value="MTF Confluencia">MTF Confluencia</option>
         <option value="Scalp 5m / Flujo">Scalp 5m / Flujo</option>
         <option value="Swing 1h / Estructura">Swing 1h / Estructura</option>
+      </select>
+      <select id="waitSel" class="bg-[#141821] border border-[#272f40] rounded-xl px-2.5 py-3 text-xs text-amber-300 font-mono">
+        <option value="0">Entrada ya</option>
+        <option value="60">Esperar 1m</option>
+        <option value="120" selected>Esperar 2m</option>
+        <option value="180">Esperar 3m</option>
       </select>
       <button id="btnAnalyze" class="flex-1 bg-white text-black font-semibold rounded-xl py-3 text-sm active:scale-[0.99]">
         Ejecutar análisis
@@ -250,11 +256,11 @@
     }
 
     let market = 'PERP', tf = '15m', candles = [], lastPrice = 0, stats24 = null;
-    let activeTrade = null, lastSignal = null, selectedIdx = null;
+    let activeTrade = null, pendingSetup = null, lastSignal = null, selectedIdx = null;
     let wsKline = null, wsTick = null, lastTickAt = 0, isAnalyzing = false, rafPending = false;
     const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v7';
+    const histKey = 'btc_updown_hist_pro_v8';
     const LEARN_KEY = 'btc_bot_learning_v2';
 
     const lowSpec = () => Boolean(navigator.deviceMemory && navigator.deviceMemory <= 4) || Boolean(navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
@@ -296,6 +302,20 @@
       return vol ? pv / vol : lastPrice;
     }
 
+    function analyzePrevCandles(bars) {
+      const prev = bars.slice(-6, -1);
+      if (!prev.length) return { bias: 'NEUTRAL', streak: 0, avgRange: 60 };
+      const ups = prev.filter(b => b.c >= b.o).length;
+      const downs = prev.length - ups;
+      const avgRange = prev.reduce((a, b) => a + (b.h - b.l), 0) / prev.length;
+      let streak = 0;
+      const lastDir = prev.at(-1).c >= prev.at(-1).o;
+      for (let i = prev.length - 1; i >= 0; i--) {
+        if ((prev[i].c >= prev[i].o) === lastDir) streak++; else break;
+      }
+      return { bias: ups > downs ? 'UP' : downs > ups ? 'DOWN' : 'NEUTRAL', streak, avgRange };
+    }
+
     function calcBounceRisk(bars, dir, rsi, vwap) {
       if (!bars.length || dir === 'ESPERAR') return { label: 'N/A', penalty: 0 };
       const lows = bars.slice(-16).map(b => b.l);
@@ -309,14 +329,12 @@
 
       let risk = 0;
       if (dir === 'BAJAR') {
-        const distLowPct = ((lastPrice - minRec) / Math.max(1, minRec)) * 100;
-        if (distLowPct < 0.25) risk += 35;
+        if (((lastPrice - minRec) / Math.max(1, minRec)) * 100 < 0.25) risk += 35;
         if (rsi < 34) risk += 25;
         if (lowerWick > body * 1.4) risk += 25;
         if (lastPrice < vwap * 0.992) risk += 15;
       } else if (dir === 'SUBIR') {
-        const distHighPct = ((maxRec - lastPrice) / Math.max(1, maxRec)) * 100;
-        if (distHighPct < 0.25) risk += 35;
+        if (((maxRec - lastPrice) / Math.max(1, maxRec)) * 100 < 0.25) risk += 35;
         if (rsi > 68) risk += 25;
         if (upperWick > body * 1.4) risk += 25;
         if (lastPrice > vwap * 1.008) risk += 15;
@@ -325,9 +343,53 @@
       return { label, penalty: Math.min(28, Math.round(risk * 0.28)) };
     }
 
+    function activateTrade(setup, entryPrice) {
+      const atr = setup.atr;
+      const isUp = setup.dir === 'SUBIR';
+      const target = isUp ? entryPrice + atr * 1.05 : entryPrice - atr * 1.05;
+      const stop = isUp ? entryPrice - atr * 1.15 : entryPrice + atr * 1.15;
+      const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
+      activeTrade = { dir: setup.dir, entry: entryPrice, target, stop, candleCloseAt: setup.candleCloseAt };
+      document.getElementById('entryTxt').textContent = fmt(entryPrice);
+      document.getElementById('targetOpTxt').textContent = fmt(target);
+      document.getElementById('stopTxt').textContent = fmt(stop);
+      recordSignalForLearning(setup.dir, setup.tf, entryPrice, target, stop, setup.candleCloseAt);
+      renderLearningSummary();
+      lastSignal = { dir: setup.dir, conf: setup.conf, confluence: setup.confluence, entry: fmt(entryPrice), target: fmt(target), stop: fmt(stop) };
+    }
+
+    function updatePendingSetup() {
+      if (!pendingSetup || !lastPrice) return;
+      const remSec = Math.max(0, Math.ceil((pendingSetup.waitUntil - Date.now()) / 1000));
+      const isUp = pendingSetup.dir === 'SUBIR';
+      const reachedZone = isUp ? lastPrice <= pendingSetup.triggerPrice : lastPrice >= pendingSetup.triggerPrice;
+      const badge = document.getElementById('liveTradeState');
+      const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
+
+      if (reachedZone || remSec === 0) {
+        const setup = pendingSetup;
+        pendingSetup = null;
+        activateTrade(setup, lastPrice);
+        document.getElementById('thesisTxt').textContent = reachedZone
+          ? `Gatillo confirmado en ${fmt(lastPrice)} (mejor punto que ${fmt(setup.initialPrice)}). Tesis ${setup.dir} activa.`
+          : `Espera finalizada (${setup.waitSec}s). Tesis ${setup.dir} fijada en ${fmt(lastPrice)}.`;
+        return;
+      }
+      badge.textContent = `ESPERA ${remSec}s`;
+      badge.className = 'px-2 py-0.5 rounded font-mono bg-amber-500/20 text-amber-300';
+      document.getElementById('thesisTxt').textContent =
+        `Rastreando vela: espera ${remSec}s o retroceso hacia ${fmt(pendingSetup.triggerPrice)} para mejorar entrada (actual ${fmt(lastPrice)}).`;
+    }
+
     function updateLiveTradeMonitor() {
+      updatePendingSetup();
       const badge = document.getElementById('liveTradeState');
       const pnlEl = document.getElementById('livePnlTxt');
+      if (pendingSetup) {
+        pnlEl.textContent = 'GATILLO';
+        pnlEl.className = 'text-amber-300';
+        return;
+      }
       if (!activeTrade || !lastPrice) {
         badge.textContent = 'SIN SEÑAL';
         badge.className = 'px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono';
@@ -344,8 +406,7 @@
       const hitStop = isUp ? lastPrice <= activeTrade.stop : lastPrice >= activeTrade.stop;
       const expired = Date.now() >= activeTrade.candleCloseAt;
 
-      let state = 'ACTIVA';
-      let cls = 'bg-sky-500/20 text-sky-300';
+      let state = 'ACTIVA', cls = 'bg-sky-500/20 text-sky-300';
       if (hitTarget) { state = 'OBJ. TOCADO'; cls = 'bg-emerald-500/20 text-emerald-300'; }
       else if (hitStop) { state = 'STOP TOCADO'; cls = 'bg-rose-500/20 text-rose-300'; }
       else if (expired) { state = pnlPct >= 0 ? 'CIERRE +OK' : 'CIERRE -REBOTE'; cls = pnlPct >= 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'; }
@@ -438,9 +499,7 @@
         if (price > cur.h) cur.h = price;
         if (price < cur.l) cur.l = price;
       }
-      updateStats();
-      updateLiveTradeMonitor();
-      scheduleDraw();
+      updateStats(); updateLiveTradeMonitor(); scheduleDraw();
     }
 
     function connectWS() {
@@ -456,23 +515,16 @@
           const bar = { t: Math.floor(k.t/1000), o:+k.o, h:+k.h, l:+k.l, c:+k.c, v:+k.v };
           if (candles.length && candles.at(-1).t === bar.t) candles[candles.length - 1] = bar;
           else if (!candles.length || bar.t > candles.at(-1).t) { candles.push(bar); if (candles.length > 90) candles.shift(); }
-          lastTickAt = Date.now();
-          lastPrice = bar.c;
-          mtfCache[tf] = candles.slice();
+          lastTickAt = Date.now(); lastPrice = bar.c; mtfCache[tf] = candles.slice();
           updateStats(); updateLiveTradeMonitor(); scheduleDraw(); renderRecentCloses();
         };
         wsTick = new WebSocket(`${baseWs}/btcusdt@aggTrade`);
-        wsTick.onmessage = (ev) => {
-          const t = JSON.parse(ev.data);
-          if (t && t.p) applyTickPrice(+t.p, t.T || t.E);
-        };
+        wsTick.onmessage = (ev) => { const t = JSON.parse(ev.data); if (t && t.p) applyTickPrice(+t.p, t.T || t.E); };
       } catch {}
     }
 
     async function fetch24hTicker() {
-      const url = market === 'PERP'
-        ? 'https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=BTCUSDT'
-        : 'https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT';
+      const url = market === 'PERP' ? 'https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=BTCUSDT' : 'https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT';
       try {
         const r = await fetch(url, { cache: 'no-store' });
         if (!r.ok) return;
@@ -497,14 +549,10 @@
       const t0 = performance.now();
       try {
         const [bars] = await Promise.all([fetchTF(tf), fetch24hTicker()]);
-        candles = bars;
-        mtfCache[tf] = candles.slice();
-        lastPrice = stats24?.last || candles.at(-1).c;
-        lastTickAt = Date.now();
+        candles = bars; mtfCache[tf] = candles.slice();
+        lastPrice = stats24?.last || candles.at(-1).c; lastTickAt = Date.now();
         document.getElementById('latencyTxt').textContent = Math.round(performance.now() - t0) + ' ms';
-      } catch {
-        document.getElementById('livePill').textContent = `● ${market} · RETRY`;
-      }
+      } catch { document.getElementById('livePill').textContent = `● ${market} · RETRY`; }
       updateStats(); updateLiveTradeMonitor(); scheduleDraw(); renderRecentCloses(); renderLearningSummary(); connectWS();
     }
 
@@ -523,8 +571,7 @@
       document.getElementById('vwapTxt').textContent = '$' + Math.round(vwap).toLocaleString('en-US');
       document.getElementById('highTxt').textContent = '$' + max24.toLocaleString('en-US', { maximumFractionDigits: 1 });
       document.getElementById('lowTxt').textContent = '$' + min24.toLocaleString('en-US', { maximumFractionDigits: 1 });
-      document.getElementById('tfLabel').textContent = tf;
-      document.getElementById('udTfLabel').textContent = tf;
+      document.getElementById('tfLabel').textContent = tf; document.getElementById('udTfLabel').textContent = tf;
     }
 
     function candleLabel(k) {
@@ -540,8 +587,7 @@
       const k = slice[idx];
       if (!k) return;
       selectedIdx = idx;
-      const box = document.getElementById('candleInfo');
-      box.classList.remove('hidden');
+      const box = document.getElementById('candleInfo'); box.classList.remove('hidden');
       const pct = (((k.c - k.o) / k.o) * 100).toFixed(2);
       const t = new Date(k.t * 1000).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
       const clr = k.c >= k.o ? 'text-emerald-400' : 'text-rose-400';
@@ -554,30 +600,20 @@
       const canvas = document.getElementById('candlesCanvas');
       const dpr = perfCapDpr();
       const rect = canvas.getBoundingClientRect();
-      canvas.width = Math.round(rect.width * dpr);
-      canvas.height = Math.round(rect.height * dpr);
-      const ctx = canvas.getContext('2d');
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, rect.width, rect.height);
+      canvas.width = Math.round(rect.width * dpr); canvas.height = Math.round(rect.height * dpr);
+      const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, rect.width, rect.height);
       if (!candles.length) return;
-
       const viewBars = candles.slice(-visibleLimit());
       const closes = viewBars.map(c => c.c);
       const e9 = emaSeries(closes, 9), e21 = emaSeries(closes, 21), e50 = emaSeries(closes, 50);
       document.getElementById('ema9Leg').textContent = (e9.at(-1) || 0).toFixed(1);
       document.getElementById('ema21Leg').textContent = (e21.at(-1) || 0).toFixed(1);
       document.getElementById('ema50Leg').textContent = (e50.at(-1) || 0).toFixed(1);
-
       const padL = 6, padR = 62, padT = 12, volH = 44, gap = 6, padB = 12;
-      const priceH = rect.height - padT - volH - gap - padB;
-      const w = rect.width - padL - padR;
-
+      const priceH = rect.height - padT - volH - gap - padB, w = rect.width - padL - padR;
       const maxP = Math.max(...viewBars.map(c => c.h)), minP = Math.min(...viewBars.map(c => c.l));
-      const span = Math.max(1, maxP - minP);
-      const yOf = p => padT + ((maxP - p) / span) * priceH;
-      const maxV = Math.max(1, ...viewBars.map(c => c.v || 1));
-      const stepX = w / viewBars.length;
-
+      const span = Math.max(1, maxP - minP), yOf = p => padT + ((maxP - p) / span) * priceH;
+      const maxV = Math.max(1, ...viewBars.map(c => c.v || 1)), stepX = w / viewBars.length;
       ctx.strokeStyle = '#141923';
       for (let i = 0; i <= 4; i++) {
         const y = padT + (priceH / 4) * i;
@@ -585,55 +621,40 @@
         ctx.fillStyle = '#6b7280'; ctx.font = '10px monospace';
         ctx.fillText((maxP - (span / 4) * i).toFixed(1), rect.width - padR + 5, y + 3);
       }
-
       const volBase = rect.height - padB;
       viewBars.forEach((k, i) => {
         const x = padL + i * stepX + stepX / 2;
         if (i === selectedIdx) { ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(padL + i * stepX, padT, stepX, priceH + gap + volH); }
-        const up = k.c >= k.o;
-        const col = up ? '#10b981' : '#f43f5e';
+        const up = k.c >= k.o, col = up ? '#10b981' : '#f43f5e';
         ctx.strokeStyle = col; ctx.fillStyle = col;
         ctx.beginPath(); ctx.moveTo(x, yOf(k.h)); ctx.lineTo(x, yOf(k.l)); ctx.stroke();
         const yO = yOf(k.o), yC = yOf(k.c);
         ctx.fillRect(x - Math.max(1.5, stepX * 0.34), Math.min(yO, yC), Math.max(3, stepX * 0.68), Math.max(2, Math.abs(yC - yO)));
         const vh = ((k.v || 1) / maxV) * volH;
-        ctx.globalAlpha = 0.55;
-        ctx.fillRect(x - Math.max(1.5, stepX * 0.34), volBase - vh, Math.max(3, stepX * 0.68), vh);
-        ctx.globalAlpha = 1;
+        ctx.globalAlpha = 0.55; ctx.fillRect(x - Math.max(1.5, stepX * 0.34), volBase - vh, Math.max(3, stepX * 0.68), vh); ctx.globalAlpha = 1;
       });
-
       const drawLine = (arr, color) => {
         ctx.strokeStyle = color; ctx.lineWidth = 1.25; ctx.beginPath();
-        arr.forEach((v, i) => {
-          const x = padL + i * stepX + stepX / 2, y = yOf(v);
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        });
+        arr.forEach((v, i) => { const x = padL + i * stepX + stepX / 2, y = yOf(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
         ctx.stroke();
       };
-      drawLine(e9, '#38bdf8');
-      drawLine(e21, '#fbbf24');
-      drawLine(e50, '#e879f9');
-
+      drawLine(e9, '#38bdf8'); drawLine(e21, '#fbbf24'); drawLine(e50, '#e879f9');
       const yLast = yOf(lastPrice);
       ctx.setLineDash([4,4]); ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(padL, yLast); ctx.lineTo(rect.width - padR, yLast); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#d97706'; ctx.fillRect(rect.width - padR + 2, yLast - 9, padR - 4, 18);
-      ctx.fillStyle = '#fff'; ctx.font = 'bold 10px monospace';
-      ctx.fillText(lastPrice.toFixed(1), rect.width - padR + 5, yLast + 3);
+      ctx.setLineDash([]); ctx.fillStyle = '#d97706'; ctx.fillRect(rect.width - padR + 2, yLast - 9, padR - 4, 18);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 10px monospace'; ctx.fillText(lastPrice.toFixed(1), rect.width - padR + 5, yLast + 3);
     }
 
     function renderRecentCloses() {
       const el = document.getElementById('recentClosesList');
       if (!candles.length) return;
-      const viewBars = candles.slice(-visibleLimit());
-      const last10 = viewBars.slice(-10).reverse();
+      const viewBars = candles.slice(-visibleLimit()), last10 = viewBars.slice(-10).reverse();
       const ups = last10.filter(k => k.c >= k.o).length;
       document.getElementById('udStreakTxt').textContent = `${ups} verdes · ${10 - ups} rojas`;
       el.innerHTML = last10.map((k, idx) => {
         const realIdx = viewBars.length - 1 - idx;
-        const pct = (((k.c - k.o) / k.o) * 100).toFixed(2);
-        const up = k.c >= k.o;
+        const pct = (((k.c - k.o) / k.o) * 100).toFixed(2), up = k.c >= k.o;
         const t = new Date(k.t * 1000).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
         return `<button onclick="showCandleInfo(${realIdx})" class="w-full flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2 text-left">
           <div><span class="font-bold ${up ? 'text-emerald-400' : 'text-rose-400'}">${up ? 'SUBIÓ' : 'BAJÓ'}</span> <span class="text-zinc-400 ml-1">${t}</span></div>
@@ -647,28 +668,26 @@
     async function runAnalysis() {
       if (isAnalyzing) return;
       isAnalyzing = true;
-      const scanBox = document.getElementById('scanBox');
-      const scanStep = document.getElementById('scanStepTxt');
+      const scanBox = document.getElementById('scanBox'), scanStep = document.getElementById('scanStepTxt');
       scanBox.classList.remove('hidden');
 
-      scanStep.textContent = 'Resincronizando 5m, 15m, 1h y 24h...';
-      const frames = ['5m', '15m', '1h'];
-      const results = {};
+      scanStep.textContent = 'Rastreando velas previas y 5m/15m/1h...';
+      const frames = ['5m', '15m', '1h'], results = {};
       await Promise.all([
         fetch24hTicker(),
         ...frames.map(async (f) => {
-          const bars = await fetchTF(f);
-          mtfCache[f] = bars;
+          const bars = await fetchTF(f); mtfCache[f] = bars;
           if (f === tf) { candles = bars; lastPrice = stats24?.last || bars.at(-1).c; }
           results[f] = scoreBars(bars, f);
         })
       ]);
       updateStats(); scheduleDraw(); renderRecentCloses();
 
-      scanStep.textContent = 'Calculando filtro anti-rebote y cierre de vela...';
+      scanStep.textContent = 'Calculando gatillo de espera y filtro anti-rebote...';
       await sleep(300);
 
       const cur = results[tf] || scoreBars(candles, tf);
+      const prevInfo = analyzePrevCandles(candles);
       const weights = document.getElementById('strategySel').value === 'Scalp 5m / Flujo'
         ? { '5m':0.55, '15m':0.3, '1h':0.15 }
         : document.getElementById('strategySel').value === 'Swing 1h / Estructura'
@@ -676,36 +695,28 @@
           : { '5m':0.25, '15m':0.45, '1h':0.3 };
 
       const learn = evaluateLearning(lastPrice);
-      const adaptMult = (learn.total >= 5 && learn.wr !== null)
-        ? Math.max(0.85, Math.min(1.15, 0.9 + (learn.wr / 100) * 0.25))
-        : 1;
+      const adaptMult = (learn.total >= 5 && learn.wr !== null) ? Math.max(0.85, Math.min(1.15, 0.9 + (learn.wr / 100) * 0.25)) : 1;
 
       let weighted = 0;
       frames.forEach(f => { if (results[f]) weighted += results[f].pts * weights[f]; });
       weighted *= adaptMult;
 
       const aligned = frames.filter(f => results[f] && results[f].dir === (weighted >= 0 ? 'UP' : 'DOWN')).length;
-      const rawUp = weighted >= 0;
-      const rawDir = rawUp ? 'SUBIR' : 'BAJAR';
+      const rawUp = weighted >= 0, rawDir = rawUp ? 'SUBIR' : 'BAJAR';
       const bounce = calcBounceRisk(candles, rawDir, cur.rsi, cur.vwap);
 
       const upProb = Math.max(15, Math.min(88, Math.round(50 + weighted * 1.45)));
       const downProb = 100 - upProb;
       const isNeutral = (aligned < 2 && Math.abs(weighted) < 12) || (bounce.penalty >= 22 && cur.rvol < 1.1);
-      const dir = isNeutral ? 'ESPERAR' : rawDir;
-      const isUp = dir === 'SUBIR';
+      const dir = isNeutral ? 'ESPERAR' : rawDir, isUp = dir === 'SUBIR';
       const conf = isNeutral ? 50 : Math.max(48, Math.min(92, Math.max(upProb, downProb) - bounce.penalty));
       const confluence = Math.min(98, Math.max(35, Math.round(aligned * 26 + Math.min(20, Math.abs(weighted)) - bounce.penalty * 0.5)));
 
-      const entry = lastPrice;
       const atr = Math.max(lastPrice * 0.0018, cur.atr || 60);
-      const target = isUp ? entry + atr * 1.05 : entry - atr * 1.05;
-      const stop = isUp ? entry - atr * 1.15 : entry + atr * 1.15;
-      const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
-
+      const waitSec = Number(document.getElementById('waitSel').value || 0);
       const s = tfSeconds[tf] || 900;
       const candleCloseAt = (Math.floor(Date.now() / 1000 / s) + 1) * s * 1000;
-      activeTrade = dir === 'ESPERAR' ? null : { dir, entry, target, stop, candleCloseAt };
+      const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
 
       const card = document.getElementById('signalCard');
       card.className = isNeutral
@@ -721,13 +732,26 @@
       dirEl.textContent = dir;
       dirEl.className = 'text-3xl font-extrabold tracking-tight ' + (isNeutral ? 'text-amber-300' : isUp ? 'text-emerald-400' : 'text-rose-400');
       document.getElementById('bounceRiskTxt').textContent = bounce.label;
-      document.getElementById('thesisTxt').textContent = isNeutral
-        ? `Filtro anti-rebote activo (${bounce.label}) o MTF dividido (${aligned}/3). Evita cerrar en contra por latigazo final.`
-        : `Tesis ${dir} fijada en ${fmt(entry)} (${aligned}/3 MTF · RVOL ${cur.rvol.toFixed(2)}x). Stop ampliado para absorber mechas antes del cierre.`;
 
-      document.getElementById('entryTxt').textContent = fmt(entry);
-      document.getElementById('targetOpTxt').textContent = fmt(target);
-      document.getElementById('stopTxt').textContent = fmt(stop);
+      if (!isNeutral && waitSec > 0) {
+        const triggerPrice = isUp ? lastPrice - atr * 0.35 : lastPrice + atr * 0.35;
+        pendingSetup = { dir, tf, atr, conf, confluence, initialPrice: lastPrice, triggerPrice, waitSec, waitUntil: Date.now() + waitSec * 1000, candleCloseAt };
+        activeTrade = null;
+        document.getElementById('entryTxt').textContent = fmt(triggerPrice);
+        document.getElementById('targetOpTxt').textContent = fmt(isUp ? triggerPrice + atr * 1.05 : triggerPrice - atr * 1.05);
+        document.getElementById('stopTxt').textContent = fmt(isUp ? triggerPrice - atr * 1.15 : triggerPrice + atr * 1.15);
+      } else {
+        pendingSetup = null;
+        if (!isNeutral) activateTrade({ dir, tf, atr, conf, confluence, candleCloseAt }, lastPrice);
+        else { activeTrade = null; document.getElementById('entryTxt').textContent = fmt(lastPrice); }
+      }
+
+      document.getElementById('thesisTxt').textContent = isNeutral
+        ? `Filtro anti-rebote activo (${bounce.label}) o MTF dividido (${aligned}/3). Mejor esperar.`
+        : waitSec > 0
+          ? `Rastreando vela: espera ${waitSec}s o retroceso a ${fmt(pendingSetup.triggerPrice)} para confirmar entrada.`
+          : `Tesis ${dir} fijada en ${fmt(lastPrice)} (${aligned}/3 MTF · RVOL ${cur.rvol.toFixed(2)}x).`;
+
       document.getElementById('rsiVal').textContent = cur.rsi.toFixed(1);
       document.getElementById('macdVal').textContent = (cur.hist >= 0 ? '+' : '') + cur.hist.toFixed(1);
       document.getElementById('emaVal').textContent = cur.e20 >= cur.e50 ? '20 > 50' : '20 < 50';
@@ -740,9 +764,9 @@
       }).join('');
 
       document.getElementById('reasonsList').innerHTML = [
-        `Perfil: <strong>${document.getElementById('strategySel').value}</strong> · Rebote: <strong>${bounce.label}</strong>.`,
-        `VWAP: <strong>${fmt(cur.vwap)}</strong> · RSI(14): <strong>${cur.rsi.toFixed(1)}</strong> · Memoria: <strong>${adaptMult.toFixed(2)}x</strong>.`,
-        `Protección de cierre: si el precio recupera la zona de invalidación en los últimos segundos, el monitor marca <strong>RIESGO REBOTE</strong>.`
+        `Velas previas (5): racha de <strong>${prevInfo.streak}</strong> · rango medio <strong>$${Math.round(prevInfo.avgRange)}</strong>.`,
+        `VWAP: <strong>${fmt(cur.vwap)}</strong> · Rebote: <strong>${bounce.label}</strong> · Memoria: <strong>${adaptMult.toFixed(2)}x</strong>.`,
+        `Espera configurada: <strong>${waitSec ? waitSec + 's de confirmación' : 'inmediata'}</strong>.`
       ].map(x => `<li>${x}</li>`).join('');
 
       document.getElementById('upProb').textContent = upProb + '%';
@@ -754,16 +778,12 @@
         ['5m Flujo', results['5m']?.dir || '--', results['5m']?.dir === 'UP'],
         ['15m Estructura', results['15m']?.dir || '--', results['15m']?.dir === 'UP'],
         ['1h Tendencia', results['1h']?.dir || '--', results['1h']?.dir === 'UP'],
-        ['Rebote', bounce.label.split(' ')[0], bounce.penalty < 10]
+        ['Previas', prevInfo.bias, prevInfo.bias === 'UP']
       ].map(([k, v, ok]) => `<div class="bg-[#090b0f] border border-[#191e29] rounded-xl p-2.5 flex justify-between"><span class="text-zinc-400">${k}</span><strong class="${ok ? 'text-emerald-400' : 'text-amber-300'}">${v}</strong></div>`).join('');
 
-      recordSignalForLearning(dir, tf, entry, target, stop, candleCloseAt);
-      renderLearningSummary();
       updateLiveTradeMonitor();
-
-      lastSignal = { dir, conf, confluence, entry: fmt(entry), target: fmt(target), stop: fmt(stop) };
       const list = JSON.parse(localStorage.getItem(histKey) || '[]');
-      list.unshift({ dir, tf, market, prob: conf, confluence, price: fmt(entry), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
+      list.unshift({ dir, tf, market, prob: conf, confluence, price: fmt(lastPrice), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
       localStorage.setItem(histKey, JSON.stringify(list.slice(0, 25)));
       renderHist();
       scanBox.classList.add('hidden');
@@ -801,8 +821,7 @@
       fetchMarket();
     });
     document.querySelectorAll('.tf-btn').forEach(b => b.onclick = () => {
-      tf = b.dataset.tf; selectedIdx = null;
-      document.getElementById('candleInfo').classList.add('hidden');
+      tf = b.dataset.tf; selectedIdx = null; document.getElementById('candleInfo').classList.add('hidden');
       document.querySelectorAll('.tf-btn').forEach(x => x.className = 'tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300');
       b.className = 'tf-btn py-1.5 rounded-lg bg-white text-black font-semibold';
       fetchMarket();
@@ -815,16 +834,11 @@
     });
     document.getElementById('btnAnalyze').onclick = runAnalysis;
     document.getElementById('btnClearHist').onclick = () => {
-      localStorage.removeItem(histKey);
-      localStorage.removeItem(LEARN_KEY);
-      activeTrade = null;
-      updateLiveTradeMonitor();
-      renderHist();
-      renderLearningSummary();
+      localStorage.removeItem(histKey); localStorage.removeItem(LEARN_KEY);
+      activeTrade = null; pendingSetup = null; updateLiveTradeMonitor(); renderHist(); renderLearningSummary();
     };
     document.getElementById('btnAlert').onclick = async () => {
-      const base = backendInput.value.replace(/\/+$/, '');
-      const s = lastSignal;
+      const base = backendInput.value.replace(/\/+$/, ''), s = lastSignal;
       const text = s
         ? `BTC Up/Down AI Pro (${market} ${tf}) → ${s.dir} (${s.conf}% · C${s.confluence}/100) | Ent: ${s.entry} · Obj: ${s.target} · SL: ${s.stop}`
         : `BTC Up/Down AI Pro (${market} ${tf}) — Precio: $${lastPrice.toFixed(1)}`;
@@ -834,13 +848,10 @@
       } catch { alert('Error de red al contactar el backend.'); }
     };
 
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && (Date.now() - lastTickAt > 4000)) fetchMarket();
-    });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && (Date.now() - lastTickAt > 4000)) fetchMarket(); });
 
     setInterval(() => {
-      const s = tfSeconds[tf];
-      const rem = s - (Math.floor(Date.now() / 1000) % s);
+      const s = tfSeconds[tf], rem = s - (Math.floor(Date.now() / 1000) % s);
       document.getElementById('countdownTxt').textContent = `${String(Math.floor(rem / 60)).padStart(2,'0')}:${String(rem % 60).padStart(2,'0')}`;
       const age = lastTickAt ? Math.floor((Date.now() - lastTickAt) / 1000) : 0;
       document.getElementById('ageTxt').textContent = `tick: ${age}s`;
