@@ -10,6 +10,8 @@
     body { background:#06070a; color:#f3f4f6; font-family:system-ui,-apple-system,sans-serif; padding-bottom:96px; }
     .card { background:#0e1015; border:1px solid #1d222e; border-radius:20px; }
     .tab-active { color:#fff; border-bottom:2px solid #fff; }
+    @keyframes pulseBar { 0%{width:15%} 50%{width:78%} 100%{width:96%} }
+    .scan-bar { animation: pulseBar 0.9s ease-in-out infinite; }
   </style>
 </head>
 <body>
@@ -43,9 +45,9 @@
         <div>
           <div id="priceTxt" class="text-3xl font-bold tracking-tight tabular-nums">$--,---.--</div>
           <div class="text-xs text-zinc-400 mt-0.5">
-            <span id="chgTxt" class="text-rose-400 font-medium">--% 24h</span>
+            <span id="chgTxt" class="text-zinc-400 font-medium">--% 24h</span>
             <span class="mx-1.5">·</span>
-            <span>Target <strong id="targetTxt" class="text-zinc-200">$--,---</strong></span>
+            <span>VWAP <strong id="vwapTxt" class="text-zinc-200">$--,---</strong></span>
           </div>
         </div>
         <div class="text-right">
@@ -84,6 +86,16 @@
     </nav>
 
     <section id="tab-analisis" class="space-y-3">
+      <div id="scanBox" class="hidden card p-4 space-y-2">
+        <div class="flex items-center justify-between text-xs">
+          <span id="scanStepTxt" class="text-amber-300 font-medium">Escaneando velas...</span>
+          <span class="text-zinc-500 font-mono">MTF</span>
+        </div>
+        <div class="w-full h-2 rounded-full bg-[#161a24] overflow-hidden">
+          <div class="h-full bg-amber-400 scan-bar"></div>
+        </div>
+      </div>
+
       <div id="signalCard" class="rounded-2xl p-4 border border-zinc-800 bg-[#11141c] space-y-3">
         <div class="flex items-start justify-between gap-2">
           <div class="flex items-center gap-2 flex-wrap text-xs">
@@ -98,7 +110,7 @@
 
         <div id="dirTxt" class="text-3xl font-extrabold tracking-tight">LISTO</div>
         <div id="thesisTxt" class="text-sm text-zinc-200 leading-relaxed">
-          Pulsa <strong>Ejecutar análisis</strong> para calcular confluencia, delta de flujo, niveles operativos y radiografía completa.
+          Pulsa <strong>Ejecutar análisis</strong> para escanear el marco actual y contrastarlo con 5m, 15m y 1h.
         </div>
 
         <div class="grid grid-cols-3 gap-2 pt-1">
@@ -120,15 +132,16 @@
       <details class="card overflow-hidden" open>
         <summary class="px-4 py-3 text-xs font-semibold flex items-center justify-between cursor-pointer select-none">
           <span>● Ver radiografía del mercado</span>
-          <span class="text-zinc-400">Indicadores &amp; flujo</span>
+          <span class="text-zinc-400">Indicadores &amp; MTF</span>
         </summary>
         <div class="px-4 pb-4 space-y-2.5 text-xs text-zinc-300 border-t border-[#191e29] pt-3">
           <div class="grid grid-cols-2 gap-2">
             <div class="bg-[#090b0f] p-2.5 rounded-xl border border-[#191e29]">RSI (14): <strong id="rsiVal" class="float-right font-mono">--</strong></div>
-            <div class="bg-[#090b0f] p-2.5 rounded-xl border border-[#191e29]">Delta flujo: <strong id="deltaVal" class="float-right font-mono">--</strong></div>
-            <div class="bg-[#090b0f] p-2.5 rounded-xl border border-[#191e29]">EMA 20 vs 50: <strong id="emaVal" class="float-right font-mono">--</strong></div>
-            <div class="bg-[#090b0f] p-2.5 rounded-xl border border-[#191e29]">Libro (Bids/Asks): <strong id="bookVal" class="float-right font-mono">--</strong></div>
+            <div class="bg-[#090b0f] p-2.5 rounded-xl border border-[#191e29]">MACD hist: <strong id="macdVal" class="float-right font-mono">--</strong></div>
+            <div class="bg-[#090b0f] p-2.5 rounded-xl border border-[#191e29]">EMA 20/50: <strong id="emaVal" class="float-right font-mono">--</strong></div>
+            <div class="bg-[#090b0f] p-2.5 rounded-xl border border-[#191e29]">RVOL / ATR: <strong id="rvolVal" class="float-right font-mono">--</strong></div>
           </div>
+          <div id="mtfStrip" class="grid grid-cols-3 gap-1.5 text-[11px]"></div>
           <ul id="reasonsList" class="space-y-1.5 text-zinc-300 list-disc pl-4">
             <li>Sin lectura ejecutada aún.</li>
           </ul>
@@ -188,9 +201,9 @@
   <div class="fixed bottom-0 inset-x-0 bg-[#06070a]/95 backdrop-blur border-t border-[#181c26] p-3">
     <div class="max-w-xl mx-auto flex items-center gap-2">
       <select id="strategySel" class="bg-[#141821] border border-[#272f40] rounded-xl px-3 py-3 text-xs text-zinc-200">
-        <option value="AT + Flujo">AT + Flujo</option>
-        <option value="Confluencia Pro">Confluencia Pro</option>
-        <option value="Ruptura / Liquidez">Ruptura / Liquidez</option>
+        <option value="MTF Confluencia">MTF Confluencia</option>
+        <option value="Scalp 5m / Flujo">Scalp 5m / Flujo</option>
+        <option value="Swing 1h / Estructura">Swing 1h / Estructura</option>
       </select>
       <button id="btnAnalyze" class="flex-1 bg-white text-black font-semibold rounded-xl py-3 text-sm active:scale-[0.99]">
         Ejecutar análisis
@@ -209,44 +222,73 @@
       document.getElementById('linkedTxt').textContent = `Vinculado: ${user.first_name} (ID: ${user.id})`;
     }
 
-    let market = 'PERP', tf = '15m', candles = [], lastPrice = 48287.7, lastSignal = null;
-    let selectedIdx = null, ws = null;
+    let market = 'PERP', tf = '15m', candles = [], lastPrice = 48042.7, lastSignal = null;
+    let selectedIdx = null, ws = null, isAnalyzing = false;
+    const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v3';
+    const histKey = 'btc_updown_hist_pro_v4';
 
-    function calcEMA(vals, period) {
+    function emaSeries(vals, period) {
       const k = 2 / (period + 1);
-      let ema = vals[0];
-      for (let i = 1; i < vals.length; i++) ema = vals[i] * k + ema * (1 - k);
-      return ema;
+      const out = [vals[0]];
+      for (let i = 1; i < vals.length; i++) out.push(vals[i] * k + out[i - 1] * (1 - k));
+      return out;
     }
 
     function calcRSI(closes, period = 14) {
       if (closes.length <= period) return 50;
       let gains = 0, losses = 0;
       for (let i = closes.length - period; i < closes.length; i++) {
-        const diff = closes[i] - closes[i - 1];
-        if (diff >= 0) gains += diff; else losses -= diff;
+        const d = closes[i] - closes[i - 1];
+        if (d >= 0) gains += d; else losses -= d;
       }
       if (losses === 0) return 75;
-      const rs = (gains / period) / (losses / period);
-      return 100 - (100 / (1 + rs));
+      return 100 - (100 / (1 + (gains / period) / (losses / period)));
     }
 
-    function seedCandles() {
-      candles = [];
-      let p = lastPrice;
-      const now = Math.floor(Date.now() / 1000);
-      const step = tfSeconds[tf];
-      for (let i = 55; i >= 0; i--) {
-        const o = p;
-        const c = Math.max(1000, o + (Math.sin(i * 0.45) + (Math.random() - 0.5) * 1.4) * (p * 0.002));
-        const h = Math.max(o, c) + Math.random() * (p * 0.0012);
-        const l = Math.min(o, c) - Math.random() * (p * 0.0012);
-        candles.push({ t: now - i * step, o, h, l, c, v: 100 + Math.random() * 400 });
-        p = c;
+    function calcVWAP(bars) {
+      let pv = 0, vol = 0;
+      for (const b of bars.slice(-24)) {
+        const typ = (b.h + b.l + b.c) / 3;
+        const v = b.v || 1;
+        pv += typ * v;
+        vol += v;
       }
-      lastPrice = candles[candles.length - 1].c;
+      return vol ? pv / vol : lastPrice;
+    }
+
+    function scoreBars(bars, frame) {
+      const closes = bars.map(b => b.c);
+      const e20 = emaSeries(closes, 20).at(-1);
+      const e50 = emaSeries(closes, 50).at(-1);
+      const e12 = emaSeries(closes, 12);
+      const e26 = emaSeries(closes, 26);
+      const macdLine = e12.map((v, i) => v - e26[i]);
+      const sig = emaSeries(macdLine, 9);
+      const hist = macdLine.at(-1) - sig.at(-1);
+      const rsi = calcRSI(closes, 14);
+      const vols = bars.map(b => b.v || 1);
+      const avgVol = vols.slice(-20).reduce((a, b) => a + b, 0) / Math.max(1, vols.slice(-20).length);
+      const rvol = (vols.at(-1) || 1) / Math.max(1, avgVol);
+      const atr = bars.slice(-14).reduce((a, b) => a + (b.h - b.l), 0) / Math.max(1, Math.min(14, bars.length));
+      const vwap = calcVWAP(bars);
+
+      let pts = 0;
+      if (frame === '5m') {
+        pts += (bars.at(-1).c >= vwap ? 12 : -12);
+        pts += (rvol > 1.25 ? (bars.at(-1).c >= bars.at(-1).o ? 12 : -12) : 0);
+        pts += (rsi > 55 ? 8 : rsi < 45 ? -8 : 0);
+      } else if (frame === '1h') {
+        pts += (e20 >= e50 ? 18 : -18);
+        pts += (hist >= 0 ? 12 : -12);
+        pts += (bars.at(-1).c >= e50 ? 10 : -10);
+      } else {
+        pts += (e20 >= e50 ? 14 : -14);
+        pts += (hist >= 0 ? 10 : -10);
+        pts += (rsi > 53 ? 8 : rsi < 47 ? -8 : 0);
+      }
+      const dir = pts >= 8 ? 'UP' : pts <= -8 ? 'DOWN' : 'NEUTRAL';
+      return { dir, pts, rsi, hist, e20, e50, rvol, atr, vwap };
     }
 
     function closeWS() { if (ws) { try { ws.close(); } catch {} ws = null; } }
@@ -258,45 +300,46 @@
         : `wss://stream.binance.com:9443/ws/btcusdt@kline_${tf}`;
       try {
         ws = new WebSocket(url);
-        ws.onopen = () => {
-          document.getElementById('livePill').textContent = `● ${market} · WS`;
-        };
+        ws.onopen = () => { document.getElementById('livePill').textContent = `● ${market} · WS`; };
         ws.onmessage = (ev) => {
           const msg = JSON.parse(ev.data);
           if (!msg.k) return;
           const k = msg.k;
           const bar = { t: Math.floor(k.t / 1000), o:+k.o, h:+k.h, l:+k.l, c:+k.c, v:+k.v };
-          const lat = Math.max(1, Date.now() - (msg.E || Date.now()));
-          document.getElementById('latencyTxt').textContent = lat + ' ms';
-          if (candles.length && candles[candles.length - 1].t === bar.t) candles[candles.length - 1] = bar;
-          else if (!candles.length || bar.t > candles[candles.length - 1].t) {
+          document.getElementById('latencyTxt').textContent = Math.max(1, Date.now() - (msg.E || Date.now())) + ' ms';
+          if (candles.length && candles.at(-1).t === bar.t) candles[candles.length - 1] = bar;
+          else if (!candles.length || bar.t > candles.at(-1).t) {
             candles.push(bar);
-            if (candles.length > 60) candles.shift();
+            if (candles.length > 80) candles.shift();
           }
           lastPrice = bar.c;
+          mtfCache[tf] = candles.slice();
           updateStats();
           drawCandles();
           renderRecentCloses();
         };
-        ws.onerror = () => { document.getElementById('livePill').textContent = `● ${market} · HTTP`; };
       } catch {}
+    }
+
+    async function fetchTF(frame) {
+      const url = market === 'PERP'
+        ? `https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=${frame}&limit=80`
+        : `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${frame}&limit=80`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('net');
+      const data = await res.json();
+      return data.map(k => ({ t: Math.floor(k[0]/1000), o:+k[1], h:+k[2], l:+k[3], c:+k[4], v:+k[5] }));
     }
 
     async function fetchMarket() {
       const t0 = performance.now();
-      const url = market === 'PERP'
-        ? `https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=${tf}&limit=60`
-        : `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${tf}&limit=60`;
       try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error('net');
-        const data = await res.json();
-        candles = data.map(k => ({ t: Math.floor(k[0]/1000), o:+k[1], h:+k[2], l:+k[3], c:+k[4], v:+k[5] }));
-        lastPrice = candles[candles.length - 1].c;
+        candles = await fetchTF(tf);
+        mtfCache[tf] = candles.slice();
+        lastPrice = candles.at(-1).c;
         document.getElementById('latencyTxt').textContent = Math.round(performance.now() - t0) + ' ms';
       } catch {
-        if (!candles.length) seedCandles();
-        document.getElementById('latencyTxt').textContent = 'sim';
+        document.getElementById('latencyTxt').textContent = 'err';
       }
       updateStats();
       drawCandles();
@@ -305,29 +348,29 @@
     }
 
     function updateStats() {
-      const highs = candles.map(x => x.h), lows = candles.map(x => x.l);
-      const max24 = Math.max(...highs), min24 = Math.min(...lows);
-      const first = candles[0]?.o || lastPrice;
+      if (!candles.length) return;
+      const max24 = Math.max(...candles.map(x => x.h));
+      const min24 = Math.min(...candles.map(x => x.l));
+      const first = candles[0].o || lastPrice;
       const pct = (((lastPrice - first) / first) * 100).toFixed(2);
+      const vwap = calcVWAP(candles);
       document.getElementById('priceTxt').textContent = '$' + lastPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       const chg = document.getElementById('chgTxt');
       chg.textContent = `${pct >= 0 ? '+' : ''}${pct}% 24h`;
       chg.className = (pct >= 0 ? 'text-emerald-400' : 'text-rose-400') + ' font-medium';
+      document.getElementById('vwapTxt').textContent = '$' + Math.round(vwap).toLocaleString('en-US');
       document.getElementById('highTxt').textContent = '$' + Math.round(max24).toLocaleString('en-US');
       document.getElementById('lowTxt').textContent = '$' + Math.round(min24).toLocaleString('en-US');
-      document.getElementById('targetTxt').textContent = '$' + Math.round(lastPrice * 1.0014).toLocaleString('en-US');
       document.getElementById('tfLabel').textContent = tf;
       document.getElementById('udTfLabel').textContent = tf;
     }
 
     function candleLabel(k) {
       const body = Math.abs(k.c - k.o);
-      const range = Math.max(0.01, k.h - k.l);
-      if (body / range < 0.15) return 'Doji / Indecisión';
-      const upWick = k.h - Math.max(k.o, k.c);
-      const dnWick = Math.min(k.o, k.c) - k.l;
-      if (dnWick > body * 1.8) return 'Martillo / Rechazo abajo';
-      if (upWick > body * 1.8) return 'Mecha sup. / Rechazo arriba';
+      const rng = Math.max(0.01, k.h - k.l);
+      if (body / rng < 0.15) return 'Doji / Indecisión';
+      if ((Math.min(k.o, k.c) - k.l) > body * 1.8) return 'Martillo / Rechazo abajo';
+      if ((k.h - Math.max(k.o, k.c)) > body * 1.8) return 'Mecha sup. / Rechazo arriba';
       return k.c >= k.o ? 'Impulso Alcista' : 'Impulso Bajista';
     }
 
@@ -338,9 +381,9 @@
       const box = document.getElementById('candleInfo');
       box.classList.remove('hidden');
       const pct = (((k.c - k.o) / k.o) * 100).toFixed(2);
-      const time = new Date(k.t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const t = new Date(k.t * 1000).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
       const clr = k.c >= k.o ? 'text-emerald-400' : 'text-rose-400';
-      document.getElementById('ciMain').innerHTML = `${time} · O:${Math.round(k.o)} H:${Math.round(k.h)} L:${Math.round(k.l)} C:<span class="${clr}">${Math.round(k.c)}</span>`;
+      document.getElementById('ciMain').innerHTML = `${t} · O:${Math.round(k.o)} H:${Math.round(k.h)} L:${Math.round(k.l)} C:<span class="${clr}">${Math.round(k.c)}</span>`;
       document.getElementById('ciSub').innerHTML = `<span class="${clr} font-bold">${pct >= 0 ? '+' : ''}${pct}%</span> · ${candleLabel(k)}`;
       drawCandles();
     }
@@ -354,29 +397,15 @@
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, rect.width, rect.height);
       if (!candles.length) return;
-
       const padL = 6, padR = 58, padT = 12, padB = 14;
       const w = rect.width - padL - padR, h = rect.height - padT - padB;
       const maxP = Math.max(...candles.map(c => c.h)), minP = Math.min(...candles.map(c => c.l));
       const span = Math.max(1, maxP - minP);
       const yOf = p => padT + ((maxP - p) / span) * h;
       const stepX = w / candles.length;
-
-      ctx.strokeStyle = '#181d28';
-      for (let i = 0; i <= 4; i++) {
-        const y = padT + (h / 4) * i;
-        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(rect.width - padR, y); ctx.stroke();
-        const val = maxP - (span / 4) * i;
-        ctx.fillStyle = '#71717a'; ctx.font = '10px monospace';
-        ctx.fillText(Math.round(val).toLocaleString('en-US'), rect.width - padR + 6, y + 3);
-      }
-
       candles.forEach((k, i) => {
         const x = padL + i * stepX + stepX / 2;
-        if (i === selectedIdx) {
-          ctx.fillStyle = 'rgba(255,255,255,0.08)';
-          ctx.fillRect(padL + i * stepX, padT, stepX, h);
-        }
+        if (i === selectedIdx) { ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(padL + i * stepX, padT, stepX, h); }
         const up = k.c >= k.o;
         const color = up ? '#10b981' : '#f43f5e';
         ctx.strokeStyle = color; ctx.fillStyle = color;
@@ -384,9 +413,8 @@
         const yO = yOf(k.o), yC = yOf(k.c);
         ctx.fillRect(x - Math.max(1.5, stepX * 0.32), Math.min(yO, yC), Math.max(3, stepX * 0.64), Math.max(2, Math.abs(yC - yO)));
       });
-
       const yLast = yOf(lastPrice);
-      ctx.setLineDash([4, 4]); ctx.strokeStyle = '#f43f5e';
+      ctx.setLineDash([4,4]); ctx.strokeStyle = '#f43f5e';
       ctx.beginPath(); ctx.moveTo(padL, yLast); ctx.lineTo(rect.width - padR, yLast); ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#e11d48'; ctx.fillRect(rect.width - padR + 2, yLast - 9, padR - 4, 18);
@@ -404,7 +432,7 @@
         const realIdx = candles.length - 1 - idx;
         const pct = (((k.c - k.o) / k.o) * 100).toFixed(2);
         const up = k.c >= k.o;
-        const t = new Date(k.t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const t = new Date(k.t * 1000).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
         return `<button onclick="showCandleInfo(${realIdx})" class="w-full flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2 text-left">
           <div><span class="font-bold ${up ? 'text-emerald-400' : 'text-rose-400'}">${up ? 'SUBIÓ' : 'BAJÓ'}</span> <span class="text-zinc-400 ml-1">${t}</span></div>
           <div class="font-mono text-zinc-200">$${Math.round(k.c).toLocaleString('en-US')} <span class="${up ? 'text-emerald-400' : 'text-rose-400'} ml-1">${pct >= 0 ? '+' : ''}${pct}%</span></div>
@@ -412,74 +440,95 @@
       }).join('');
     }
 
-    function handleCanvasTouch(ev) {
-      const rect = ev.target.getBoundingClientRect();
-      const x = (ev.touches ? ev.touches[0].clientX : ev.clientX) - rect.left;
-      const padL = 6, padR = 58;
-      const w = rect.width - padL - padR;
-      const idx = Math.max(0, Math.min(candles.length - 1, Math.floor(((x - padL) / w) * candles.length)));
-      showCandleInfo(idx);
-    }
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-    function runAnalysis() {
-      const closes = candles.map(c => c.c);
-      const ema20 = calcEMA(closes.slice(-24), 20);
-      const ema50 = calcEMA(closes, 50);
-      const rsi = calcRSI(closes, 14);
-      const last = candles[candles.length - 1] || { o: lastPrice, c: lastPrice, h: lastPrice, l: lastPrice };
-      const bodyRatio = (last.c - last.o) / Math.max(1, last.h - last.l);
+    async function runAnalysis() {
+      if (isAnalyzing) return;
+      isAnalyzing = true;
+      const scanBox = document.getElementById('scanBox');
+      const scanStep = document.getElementById('scanStepTxt');
+      scanBox.classList.remove('hidden');
 
-      let score = 50;
-      const trendScore = ema20 >= ema50 ? 14 : -14;
-      const rsiScore = rsi > 55 ? 10 : rsi < 45 ? -10 : 0;
-      const flowScore = Math.round(bodyRatio * 18);
-      score += trendScore + rsiScore + flowScore;
+      scanStep.textContent = 'Descargando marcos 5m, 15m y 1h...';
+      const frames = ['5m', '15m', '1h'];
+      const results = {};
+      await Promise.all(frames.map(async (f) => {
+        try {
+          const bars = f === tf && candles.length ? candles : await fetchTF(f);
+          mtfCache[f] = bars;
+          results[f] = scoreBars(bars, f);
+        } catch {
+          if (mtfCache[f]) results[f] = scoreBars(mtfCache[f], f);
+        }
+      }));
 
-      const upProb = Math.max(18, Math.min(84, score));
+      scanStep.textContent = 'Calculando EMA, RSI, MACD y RVOL...';
+      await sleep(420);
+      scanStep.textContent = 'Verificando confluencia multi-temporal...';
+      await sleep(380);
+
+      const cur = results[tf] || scoreBars(candles, tf);
+      const weights = document.getElementById('strategySel').value === 'Scalp 5m / Flujo'
+        ? { '5m': 0.55, '15m': 0.3, '1h': 0.15 }
+        : document.getElementById('strategySel').value === 'Swing 1h / Estructura'
+          ? { '5m': 0.15, '15m': 0.35, '1h': 0.5 }
+          : { '5m': 0.25, '15m': 0.45, '1h': 0.3 };
+
+      let weighted = 0;
+      frames.forEach(f => { if (results[f]) weighted += results[f].pts * weights[f]; });
+
+      const aligned = frames.filter(f => results[f] && results[f].dir === (weighted >= 0 ? 'UP' : 'DOWN')).length;
+      const upProb = Math.max(15, Math.min(88, Math.round(50 + weighted * 1.45)));
       const downProb = 100 - upProb;
+      const isNeutral = aligned < 2 && Math.abs(weighted) < 12;
       const isUp = upProb >= downProb;
-      const dir = isUp ? 'SUBIR' : 'BAJAR';
-      const conf = Math.max(upProb, downProb);
-      const confluence = Math.min(98, Math.max(58, Math.round(52 + Math.abs(upProb - 50) * 1.15)));
-      const delta = (isUp ? 1 : -1) * (6 + Math.abs(bodyRatio) * 14);
-      const bidsPct = isUp ? Math.min(72, 54 + Math.round(Math.abs(delta))) : Math.max(28, 46 - Math.round(Math.abs(delta)));
-      const asksPct = 100 - bidsPct;
+      const dir = isNeutral ? 'ESPERAR' : (isUp ? 'SUBIR' : 'BAJAR');
+      const conf = isNeutral ? 50 : Math.max(upProb, downProb);
+      const confluence = Math.min(98, Math.max(35, Math.round(aligned * 26 + Math.min(20, Math.abs(weighted)))));
 
-      const atr = Math.max(lastPrice * 0.0022, (candles.slice(-10).reduce((a, b) => a + (b.h - b.l), 0) / 10));
       const entry = lastPrice;
-      const target = isUp ? entry + atr * 1.15 : entry - atr * 1.15;
+      const atr = Math.max(lastPrice * 0.0018, cur.atr || 60);
+      const target = isUp ? entry + atr * 1.2 : entry - atr * 1.2;
       const stop = isUp ? entry - atr * 0.85 : entry + atr * 0.85;
       const fmt = n => '$' + Math.round(n).toLocaleString('en-US');
 
       const card = document.getElementById('signalCard');
-      card.className = isUp
-        ? 'rounded-2xl p-4 border border-emerald-500/40 bg-gradient-to-b from-emerald-950/65 to-[#0e1015] space-y-3'
-        : 'rounded-2xl p-4 border border-rose-500/40 bg-gradient-to-b from-rose-950/70 to-[#0e1015] space-y-3';
+      card.className = isNeutral
+        ? 'rounded-2xl p-4 border border-amber-500/40 bg-gradient-to-b from-amber-950/45 to-[#0e1015] space-y-3'
+        : isUp
+          ? 'rounded-2xl p-4 border border-emerald-500/40 bg-gradient-to-b from-emerald-950/65 to-[#0e1015] space-y-3'
+          : 'rounded-2xl p-4 border border-rose-500/40 bg-gradient-to-b from-rose-950/70 to-[#0e1015] space-y-3';
 
       document.getElementById('confluencePill').textContent = `Confluencia ${confluence}/100`;
-      document.getElementById('regimePill').textContent = isUp ? 'TENDENCIA ALCISTA' : 'TENDENCIA BAJISTA';
+      document.getElementById('regimePill').textContent = `ALINEACIÓN ${aligned}/3 MTF`;
       document.getElementById('confTxt').textContent = conf + '%';
       const dirEl = document.getElementById('dirTxt');
       dirEl.textContent = dir;
-      dirEl.className = 'text-3xl font-extrabold tracking-tight ' + (isUp ? 'text-emerald-400' : 'text-rose-400');
+      dirEl.className = 'text-3xl font-extrabold tracking-tight ' + (isNeutral ? 'text-amber-300' : isUp ? 'text-emerald-400' : 'text-rose-400');
 
-      document.getElementById('thesisTxt').textContent = isUp
-        ? `Impulso comprador activo (${delta >= 0 ? '+' : ''}${delta.toFixed(1)}% delta) y soporte en el libro (${bidsPct}% bids) alineado con ${tf}.`
-        : `Presión vendedora activa (${delta.toFixed(1)}% delta) y resistencia en el libro (${asksPct}% asks) alineada con ${tf}.`;
+      document.getElementById('thesisTxt').textContent = isNeutral
+        ? `Señales divididas entre 5m, 15m y 1h (${aligned}/3 alineados). Mejor esperar cierre de vela antes de entrar.`
+        : `Confluencia ${aligned}/3 marcos hacia ${dir} con RVOL ${cur.rvol.toFixed(2)}x y MACD hist ${cur.hist >= 0 ? '+' : ''}${cur.hist.toFixed(1)}.`;
 
       document.getElementById('entryTxt').textContent = fmt(entry);
       document.getElementById('targetOpTxt').textContent = fmt(target);
       document.getElementById('stopTxt').textContent = fmt(stop);
 
-      document.getElementById('rsiVal').textContent = rsi.toFixed(1);
-      document.getElementById('deltaVal').textContent = `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%`;
-      document.getElementById('emaVal').textContent = ema20 >= ema50 ? '20 > 50 (Alcista)' : '20 < 50 (Bajista)';
-      document.getElementById('bookVal').textContent = `${bidsPct}% / ${asksPct}%`;
+      document.getElementById('rsiVal').textContent = cur.rsi.toFixed(1);
+      document.getElementById('macdVal').textContent = (cur.hist >= 0 ? '+' : '') + cur.hist.toFixed(1);
+      document.getElementById('emaVal').textContent = cur.e20 >= cur.e50 ? '20 > 50' : '20 < 50';
+      document.getElementById('rvolVal').textContent = `${cur.rvol.toFixed(2)}x / $${Math.round(atr)}`;
+
+      document.getElementById('mtfStrip').innerHTML = frames.map(f => {
+        const r = results[f];
+        const c = r?.dir === 'UP' ? 'text-emerald-400 border-emerald-500/30' : r?.dir === 'DOWN' ? 'text-rose-400 border-rose-500/30' : 'text-amber-300 border-amber-500/30';
+        return `<div class="rounded-lg bg-[#090b0f] border ${c} px-2 py-1.5 text-center font-mono">${f}: <strong>${r?.dir || '--'}</strong></div>`;
+      }).join('');
 
       document.getElementById('reasonsList').innerHTML = [
-        `Motor: <strong>${document.getElementById('strategySel').value}</strong> en <strong>${market} ${tf}</strong>.`,
-        `Estructura: ${isUp ? 'máximos/mínimos crecientes (HH/HL)' : 'máximos/mínimos decrecientes (LH/LL)'} con RSI en ${rsi.toFixed(1)}.`,
-        `Invalidación: cierre de vela ${tf} por ${isUp ? 'debajo de ' + fmt(stop) : 'encima de ' + fmt(stop)} (riesgo sugerido 1%).`
+        `Perfil: <strong>${document.getElementById('strategySel').value}</strong> sobre <strong>${market} ${tf}</strong>.`,
+        `VWAP referencia: <strong>${fmt(cur.vwap)}</strong> · RSI(14): <strong>${cur.rsi.toFixed(1)}</strong>.`,
+        `Invalidación: cierre de vela ${tf} por ${isUp ? 'debajo de ' + fmt(stop) : 'encima de ' + fmt(stop)}.`
       ].map(x => `<li>${x}</li>`).join('');
 
       document.getElementById('upProb').textContent = upProb + '%';
@@ -488,20 +537,20 @@
       document.getElementById('udUpBar').style.width = upProb + '%';
       document.getElementById('udDownBar').style.width = downProb + '%';
       document.getElementById('udEngines').innerHTML = [
-        ['Tendencia EMA', ema20 >= ema50 ? 'Alcista (+14)' : 'Bajista (-14)', ema20 >= ema50],
-        ['Momentum RSI', `${rsi.toFixed(1)}`, rsi >= 50],
-        ['Delta Flujo', `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%`, delta >= 0],
-        ['Libro Bids/Asks', `${bidsPct}% / ${asksPct}%`, bidsPct >= 50]
+        ['5m Flujo', results['5m']?.dir || '--', results['5m']?.dir === 'UP'],
+        ['15m Estructura', results['15m']?.dir || '--', results['15m']?.dir === 'UP'],
+        ['1h Tendencia', results['1h']?.dir || '--', results['1h']?.dir === 'UP'],
+        ['RVOL', `${cur.rvol.toFixed(2)}x`, cur.rvol >= 1]
       ].map(([k, v, ok]) => `<div class="bg-[#090b0f] border border-[#191e29] rounded-xl p-2.5 flex justify-between"><span class="text-zinc-400">${k}</span><strong class="${ok ? 'text-emerald-400' : 'text-rose-400'}">${v}</strong></div>`).join('');
 
       lastSignal = { dir, conf, confluence, entry: fmt(entry), target: fmt(target), stop: fmt(stop) };
       const list = JSON.parse(localStorage.getItem(histKey) || '[]');
-      list.unshift({
-        dir, tf, market, prob: conf, confluence, price: fmt(entry),
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      });
+      list.unshift({ dir, tf, market, prob: conf, confluence, price: fmt(entry), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
       localStorage.setItem(histKey, JSON.stringify(list.slice(0, 25)));
       renderHist();
+
+      scanBox.classList.add('hidden');
+      isAnalyzing = false;
     }
 
     function renderHist() {
@@ -511,7 +560,7 @@
       el.innerHTML = list.map(item => `
         <div class="flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2">
           <div>
-            <span class="font-bold ${item.dir === 'SUBIR' ? 'text-emerald-400' : 'text-rose-400'}">${item.dir}</span>
+            <span class="font-bold ${item.dir === 'SUBIR' ? 'text-emerald-400' : item.dir === 'BAJAR' ? 'text-rose-400' : 'text-amber-300'}">${item.dir}</span>
             <span class="text-zinc-300 ml-1.5">${item.tf} · ${item.market} · ${item.price}</span>
           </div>
           <div class="text-zinc-400 font-mono">${item.prob}% · C${item.confluence || '--'} · ${item.time}</div>
@@ -520,9 +569,15 @@
     }
 
     const canvasEl = document.getElementById('candlesCanvas');
-    canvasEl.addEventListener('click', handleCanvasTouch);
-    canvasEl.addEventListener('touchstart', handleCanvasTouch, { passive: true });
-    canvasEl.addEventListener('touchmove', handleCanvasTouch, { passive: true });
+    const onPickCandle = (ev) => {
+      const rect = canvasEl.getBoundingClientRect();
+      const x = (ev.touches ? ev.touches[0].clientX : ev.clientX) - rect.left;
+      const w = rect.width - 64;
+      showCandleInfo(Math.max(0, Math.min(candles.length - 1, Math.floor(((x - 6) / w) * candles.length))));
+    };
+    canvasEl.addEventListener('click', onPickCandle);
+    canvasEl.addEventListener('touchstart', onPickCandle, { passive: true });
+    canvasEl.addEventListener('touchmove', onPickCandle, { passive: true });
 
     document.querySelectorAll('.mkt-btn').forEach(b => b.onclick = () => {
       market = b.dataset.market;
@@ -567,7 +622,7 @@
       document.getElementById('countdownTxt').textContent = `${String(Math.floor(rem / 60)).padStart(2, '0')}:${String(rem % 60).padStart(2, '0')}`;
     }, 1000);
 
-    fetchMarket().then(runAnalysis);
+    fetchMarket();
     renderHist();
   </script>
 </body>
