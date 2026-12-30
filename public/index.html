@@ -205,6 +205,14 @@
       <div id="learnSummary" class="rounded-xl bg-[#090b0f] border border-[#1a1f2b] px-3 py-2 text-xs text-zinc-300 font-mono">
         Memoria de aciertos: sin cierres evaluados aún.
       </div>
+      <div class="grid grid-cols-2 gap-2 text-xs font-mono">
+        <div id="waitStatsCard" class="rounded-xl bg-[#090b0f] border border-[#1a1f2b] px-3 py-2 text-amber-300">
+          Espera 1m-3m: --
+        </div>
+        <div id="nowStatsCard" class="rounded-xl bg-[#090b0f] border border-[#1a1f2b] px-3 py-2 text-sky-300">
+          Entrada ya: --
+        </div>
+      </div>
       <div id="histList" class="space-y-2 text-xs text-zinc-400">Sin análisis guardados todavía.</div>
     </section>
 
@@ -258,11 +266,11 @@
     let market = 'PERP', tf = '15m', candles = [], lastPrice = 0, stats24 = null;
     let activeTrade = null, pendingSetup = null, lastSignal = null, selectedIdx = null;
     let wsKline = null, wsTick = null, lastTickAt = 0, isAnalyzing = false, rafPending = false;
-    const tickBuffer = []; // Ayudante invisible: historial de ticks (~30s)
+    const tickBuffer = [];
     const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v9';
-    const LEARN_KEY = 'btc_bot_learning_v2';
+    const histKey = 'btc_updown_hist_pro_v10';
+    const LEARN_KEY = 'btc_bot_learning_v3';
 
     const lowSpec = () => Boolean(navigator.deviceMemory && navigator.deviceMemory <= 4) || Boolean(navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
     const perfCapDpr = () => Math.min(window.devicePixelRatio || 1, lowSpec() ? 1.25 : 2);
@@ -303,21 +311,17 @@
       return vol ? pv / vol : lastPrice;
     }
 
-    // 4 ayudantes invisibles que rectifican segundo a segundo sin saturar la UI
     function silentRectifier(dir) {
       const now = Date.now();
       const recent = tickBuffer.filter(t => now - t.ts <= 30000);
       const isUp = dir === 'SUBIR';
 
-      // 1. Velocidad micro-momentum
       let velScore = 0;
       if (recent.length >= 2) {
         const delta = recent.at(-1).p - recent[0].p;
-        const aligned = isUp ? delta >= 0 : delta <= 0;
-        velScore = aligned ? 1 : -1;
+        velScore = (isUp ? delta >= 0 : delta <= 0) ? 1 : -1;
       }
 
-      // 2. Absorción por mecha en vela viva
       let wickScore = 0;
       if (candles.length) {
         const cur = candles.at(-1);
@@ -329,7 +333,6 @@
         else wickScore = 1;
       }
 
-      // 3. Consenso interno EMA9/VWAP/RSI
       let voteScore = 0;
       if (candles.length >= 15) {
         const closes = candles.map(b => b.c);
@@ -344,7 +347,6 @@
         voteScore = votes >= 2 ? 1 : -1;
       }
 
-      // 4. Ventana de cierre
       const s = tfSeconds[tf] || 900;
       const rem = s - (Math.floor(now / 1000) % s);
       const closeFragile = rem <= 25 && activeTrade && (
@@ -401,7 +403,7 @@
       document.getElementById('entryTxt').textContent = fmt(entryPrice);
       document.getElementById('targetOpTxt').textContent = fmt(target);
       document.getElementById('stopTxt').textContent = fmt(stop);
-      recordSignalForLearning(setup.dir, setup.tf, entryPrice, target, stop, setup.candleCloseAt);
+      recordSignalForLearning(setup.dir, setup.tf, entryPrice, target, stop, setup.candleCloseAt, setup.waitSec || 0, setup.rvol ?? 1);
       renderLearningSummary();
       lastSignal = { dir: setup.dir, conf: setup.conf, confluence: setup.confluence, entry: fmt(entryPrice), target: fmt(target), stop: fmt(stop) };
     }
@@ -415,7 +417,6 @@
       const badge = document.getElementById('liveTradeState');
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
 
-      // Si los ayudantes detectan giro fuerte en contra, extiende el gatillo 15s (hasta 2 veces)
       if (reachedZone && rect.passes < 1 && pendingSetup.extensions < 2 && remSec > 10) {
         pendingSetup.extensions += 1;
         pendingSetup.waitUntil += 15000;
@@ -467,10 +468,10 @@
       pnlEl.className = pnlPct >= 0 ? 'text-emerald-400' : 'text-rose-400';
     }
 
-    function recordSignalForLearning(dir, tfVal, priceVal, targetVal, stopVal, closeAt) {
+    function recordSignalForLearning(dir, tfVal, priceVal, targetVal, stopVal, closeAt, waitSec = 0, rvol = 1) {
       if (dir === 'ESPERAR') return;
       const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
-      db.unshift({ id: Date.now(), tf: tfVal, dir, entry: priceVal, target: targetVal, stop: stopVal, expiresAt: closeAt, status: 'OPEN' });
+      db.unshift({ id: Date.now(), tf: tfVal, dir, entry: priceVal, target: targetVal, stop: stopVal, expiresAt: closeAt, status: 'OPEN', waitSec, rvol });
       localStorage.setItem(LEARN_KEY, JSON.stringify(db.slice(0, 120)));
     }
 
@@ -493,18 +494,31 @@
       return getLearningStats();
     }
 
+    function summarizeBucket(items) {
+      const closed = items.filter(x => x.status !== 'OPEN');
+      if (!closed.length) return 'sin cierres';
+      const wins = closed.filter(x => x.status.startsWith('WIN')).length;
+      const wr = Math.round((wins / closed.length) * 100);
+      const lowVol = closed.filter(x => (x.rvol ?? 1) < 0.8).length;
+      return `${wins}/${closed.length} (${wr}%) · lowRVOL:${lowVol}`;
+    }
+
     function getLearningStats() {
       const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
       const closed = db.filter(x => x.status !== 'OPEN');
       const wins = closed.filter(x => x.status.startsWith('WIN')).length;
-      return { total: closed.length, wins, wr: closed.length ? Math.round((wins / closed.length) * 100) : null };
+      const waitBucket = summarizeBucket(db.filter(x => (x.waitSec || 0) > 0));
+      const nowBucket = summarizeBucket(db.filter(x => (x.waitSec || 0) === 0));
+      return { total: closed.length, wins, wr: closed.length ? Math.round((wins / closed.length) * 100) : null, waitBucket, nowBucket };
     }
 
     function renderLearningSummary() {
       const st = evaluateLearning(lastPrice);
       document.getElementById('learnSummary').textContent = st.total
-        ? `Memoria de aciertos: ${st.wins}/${st.total} (${st.wr}% win-rate · peso adaptativo activo)`
-        : 'Memoria de aciertos: sin cierres evaluados aún.';
+        ? `Memoria global: ${st.wins}/${st.total} (${st.wr}% win-rate · peso adaptativo activo)`
+        : 'Memoria global: sin cierres evaluados aún.';
+      document.getElementById('waitStatsCard').textContent = `Espera 1m-3m: ${st.waitBucket}`;
+      document.getElementById('nowStatsCard').textContent = `Entrada ya: ${st.nowBucket}`;
     }
 
     function scoreBars(bars, frame) {
@@ -752,14 +766,14 @@
 
       if (!isNeutral && waitSec > 0) {
         const triggerPrice = isUp ? lastPrice - atr * 0.35 : lastPrice + atr * 0.35;
-        pendingSetup = { dir, tf, atr, conf, confluence, initialPrice: lastPrice, triggerPrice, waitSec, waitUntil: Date.now() + waitSec * 1000, candleCloseAt, extensions: 0 };
+        pendingSetup = { dir, tf, atr, rvol: cur.rvol, conf, confluence, initialPrice: lastPrice, triggerPrice, waitSec, waitUntil: Date.now() + waitSec * 1000, candleCloseAt, extensions: 0 };
         activeTrade = null;
         document.getElementById('entryTxt').textContent = fmt(triggerPrice);
         document.getElementById('targetOpTxt').textContent = fmt(isUp ? triggerPrice + atr * 1.05 : triggerPrice - atr * 1.05);
         document.getElementById('stopTxt').textContent = fmt(isUp ? triggerPrice - atr * 1.15 : triggerPrice + atr * 1.15);
       } else {
         pendingSetup = null;
-        if (!isNeutral) activateTrade({ dir, tf, atr, conf, confluence, candleCloseAt }, lastPrice);
+        if (!isNeutral) activateTrade({ dir, tf, atr, rvol: cur.rvol, conf, confluence, candleCloseAt, waitSec: 0 }, lastPrice);
         else { activeTrade = null; document.getElementById('entryTxt').textContent = fmt(lastPrice); }
       }
 
@@ -797,7 +811,7 @@
 
       updateLiveTradeMonitor();
       const list = JSON.parse(localStorage.getItem(histKey) || '[]');
-      list.unshift({ dir, tf, market, prob: conf, confluence, price: fmt(lastPrice), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
+      list.unshift({ dir, tf, market, prob: conf, confluence, rvol: cur.rvol, waitSec, price: fmt(lastPrice), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
       localStorage.setItem(histKey, JSON.stringify(list.slice(0, 25)));
       renderHist(); scanBox.classList.add('hidden'); isAnalyzing = false;
     }
@@ -805,12 +819,14 @@
     function renderHist() {
       const list = JSON.parse(localStorage.getItem(histKey) || '[]'), el = document.getElementById('histList');
       if (!list.length) { el.textContent = 'Sin análisis guardados todavía.'; return; }
-      el.innerHTML = list.map(item => `
-        <div class="flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2">
-          <div><span class="font-bold ${item.dir === 'SUBIR' ? 'text-emerald-400' : item.dir === 'BAJAR' ? 'text-rose-400' : 'text-amber-300'}">${item.dir}</span> <span class="text-zinc-300 ml-1.5">${item.tf} · ${item.market} · ${item.price}</span></div>
+      el.innerHTML = list.map(item => {
+        const volTag = (item.rvol ?? 1) < 0.8 ? '<span class="text-amber-300 ml-1">· RVOL bajo</span>' : '';
+        const modeTag = (item.waitSec || 0) > 0 ? `E${Math.round(item.waitSec / 60)}m` : 'YA';
+        return `<div class="flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2">
+          <div><span class="font-bold ${item.dir === 'SUBIR' ? 'text-emerald-400' : item.dir === 'BAJAR' ? 'text-rose-400' : 'text-amber-300'}">${item.dir}</span> <span class="text-zinc-300 ml-1.5">${item.tf} · ${modeTag} · ${item.price}</span>${volTag}</div>
           <div class="text-zinc-400 font-mono">${item.prob}% · C${item.confluence || '--'} · ${item.time}</div>
-        </div>
-      `).join('');
+        </div>`;
+      }).join('');
     }
 
     const canvasEl = document.getElementById('candlesCanvas');
