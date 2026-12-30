@@ -33,7 +33,7 @@
             <button data-market="PERP" class="mkt-btn px-2 py-1 rounded-md bg-amber-400 text-black font-semibold">PERP</button>
             <button data-market="SPOT" class="mkt-btn px-2 py-1 rounded-md text-zinc-400">SPOT</button>
           </div>
-          <span class="text-[11px] px-2 py-0.5 rounded-md bg-[#161a24] text-zinc-400">AI Pro</span>
+          <span id="modeBadge" class="text-[11px] px-2 py-0.5 rounded-md bg-[#161a24] text-zinc-400">AI Pro</span>
         </div>
         <div class="flex items-center gap-2 text-xs">
           <span id="livePill" class="px-2 py-1 rounded-full bg-emerald-500/15 text-emerald-300">● SYNC</span>
@@ -191,8 +191,11 @@
 
     <section id="tab-historial" class="card p-4 space-y-3 text-sm hidden">
       <div class="flex items-center justify-between">
-        <span class="text-xs uppercase tracking-wider text-zinc-400">Historial de análisis</span>
+        <span class="text-xs uppercase tracking-wider text-zinc-400">Historial &amp; Memoria</span>
         <button id="btnClearHist" class="text-xs text-rose-400 hover:underline">Limpiar</button>
+      </div>
+      <div id="learnSummary" class="rounded-xl bg-[#090b0f] border border-[#1a1f2b] px-3 py-2 text-xs text-zinc-300 font-mono">
+        Memoria de aciertos: sin cierres evaluados aún.
       </div>
       <div id="histList" class="space-y-2 text-xs text-zinc-400">Sin análisis guardados todavía.</div>
     </section>
@@ -225,16 +228,35 @@
     const user = tg?.initDataUnsafe?.user;
     const backendInput = document.getElementById('backendInput');
     backendInput.value = location.origin;
+
+    const OWNER_ID = 8742248143;
+    const isOwner = Number(user?.id) === OWNER_ID;
     if (user) {
       document.getElementById('tgBadge').textContent = '@' + (user.username || user.first_name);
       document.getElementById('linkedTxt').textContent = `Vinculado: ${user.first_name} (ID: ${user.id})`;
     }
+    if (isOwner) {
+      const mb = document.getElementById('modeBadge');
+      mb.textContent = 'OWNER PRO';
+      mb.className = 'text-[11px] px-2 py-0.5 rounded-md bg-amber-400/20 text-amber-300 font-semibold';
+    }
 
     let market = 'PERP', tf = '15m', candles = [], lastPrice = 0, stats24 = null, lastSignal = null;
-    let selectedIdx = null, wsKline = null, wsTick = null, lastTickAt = 0, isAnalyzing = false;
+    let selectedIdx = null, wsKline = null, wsTick = null, lastTickAt = 0, isAnalyzing = false, rafPending = false;
     const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v5';
+    const histKey = 'btc_updown_hist_pro_v6';
+    const LEARN_KEY = 'btc_bot_learning_v1';
+
+    const lowSpec = () => Boolean(navigator.deviceMemory && navigator.deviceMemory <= 4) || Boolean(navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
+    const perfCapDpr = () => Math.min(window.devicePixelRatio || 1, lowSpec() ? 1.25 : 2);
+    const visibleLimit = () => (isOwner && !lowSpec()) ? 90 : 60;
+
+    function scheduleDraw() {
+      if (rafPending) return;
+      rafPending = true;
+      requestAnimationFrame(() => { rafPending = false; drawCandles(); });
+    }
 
     function emaSeries(vals, period) {
       if (!vals.length) return [];
@@ -263,6 +285,57 @@
         pv += typ * v; vol += v;
       }
       return vol ? pv / vol : lastPrice;
+    }
+
+    function recordSignalForLearning(dir, tfVal, priceVal, targetVal, stopVal) {
+      if (dir === 'ESPERAR') return;
+      const tfMs = (tfSeconds[tfVal] || 900) * 1000;
+      const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
+      db.unshift({
+        id: Date.now(), tf: tfVal, dir,
+        entry: priceVal, target: targetVal, stop: stopVal,
+        expiresAt: Date.now() + tfMs, status: 'OPEN'
+      });
+      localStorage.setItem(LEARN_KEY, JSON.stringify(db.slice(0, 120)));
+    }
+
+    function evaluateLearning(currentPrice) {
+      if (!currentPrice) return getLearningStats();
+      const now = Date.now();
+      const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
+      let changed = false;
+      for (const item of db) {
+        if (item.status !== 'OPEN') continue;
+        const hitTarget = item.dir === 'SUBIR' ? currentPrice >= item.target : currentPrice <= item.target;
+        const hitStop = item.dir === 'SUBIR' ? currentPrice <= item.stop : currentPrice >= item.stop;
+        if (hitTarget) { item.status = 'WIN'; changed = true; }
+        else if (hitStop) { item.status = 'LOSS'; changed = true; }
+        else if (now >= item.expiresAt) {
+          const ok = item.dir === 'SUBIR' ? currentPrice > item.entry : currentPrice < item.entry;
+          item.status = ok ? 'WIN_CLOSE' : 'LOSS_CLOSE';
+          changed = true;
+        }
+      }
+      if (changed) localStorage.setItem(LEARN_KEY, JSON.stringify(db));
+      return getLearningStats();
+    }
+
+    function getLearningStats() {
+      const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
+      const closed = db.filter(x => x.status !== 'OPEN');
+      const wins = closed.filter(x => x.status.startsWith('WIN')).length;
+      const wr = closed.length ? Math.round((wins / closed.length) * 100) : null;
+      return { total: closed.length, wins, wr };
+    }
+
+    function renderLearningSummary() {
+      const st = evaluateLearning(lastPrice);
+      const el = document.getElementById('learnSummary');
+      if (!st.total) {
+        el.textContent = 'Memoria de aciertos: sin cierres evaluados aún.';
+      } else {
+        el.textContent = `Memoria de aciertos: ${st.wins}/${st.total} (${st.wr}% win-rate · peso adaptativo activo)`;
+      }
     }
 
     function scoreBars(bars, frame) {
@@ -308,7 +381,7 @@
         if (price < cur.l) cur.l = price;
       }
       updateStats();
-      drawCandles();
+      scheduleDraw();
     }
 
     function connectWS() {
@@ -327,7 +400,7 @@
           lastTickAt = Date.now();
           lastPrice = bar.c;
           mtfCache[tf] = candles.slice();
-          updateStats(); drawCandles(); renderRecentCloses();
+          updateStats(); scheduleDraw(); renderRecentCloses();
         };
         wsTick = new WebSocket(`${baseWs}/btcusdt@aggTrade`);
         wsTick.onmessage = (ev) => {
@@ -373,7 +446,7 @@
       } catch {
         document.getElementById('livePill').textContent = `● ${market} · RETRY`;
       }
-      updateStats(); drawCandles(); renderRecentCloses(); connectWS();
+      updateStats(); scheduleDraw(); renderRecentCloses(); renderLearningSummary(); connectWS();
     }
 
     function updateStats() {
@@ -402,7 +475,8 @@
     }
 
     function showCandleInfo(idx) {
-      const k = candles[idx];
+      const slice = candles.slice(-visibleLimit());
+      const k = slice[idx];
       if (!k) return;
       selectedIdx = idx;
       const box = document.getElementById('candleInfo');
@@ -412,20 +486,22 @@
       const clr = k.c >= k.o ? 'text-emerald-400' : 'text-rose-400';
       document.getElementById('ciMain').innerHTML = `${t} · O:${k.o.toFixed(1)} H:${k.h.toFixed(1)} L:${k.l.toFixed(1)} C:<span class="${clr}">${k.c.toFixed(1)}</span>`;
       document.getElementById('ciSub').innerHTML = `<span class="${clr} font-bold">${pct >= 0 ? '+' : ''}${pct}%</span> · ${candleLabel(k)}`;
-      drawCandles();
+      scheduleDraw();
     }
 
     function drawCandles() {
       const canvas = document.getElementById('candlesCanvas');
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = perfCapDpr();
       const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * dpr; canvas.height = rect.height * dpr;
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
       const ctx = canvas.getContext('2d');
-      ctx.scale(dpr, dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, rect.width, rect.height);
       if (!candles.length) return;
 
-      const closes = candles.map(c => c.c);
+      const viewBars = candles.slice(-visibleLimit());
+      const closes = viewBars.map(c => c.c);
       const e9 = emaSeries(closes, 9), e21 = emaSeries(closes, 21), e50 = emaSeries(closes, 50);
       document.getElementById('ema9Leg').textContent = (e9.at(-1) || 0).toFixed(1);
       document.getElementById('ema21Leg').textContent = (e21.at(-1) || 0).toFixed(1);
@@ -435,11 +511,11 @@
       const priceH = rect.height - padT - volH - gap - padB;
       const w = rect.width - padL - padR;
 
-      const maxP = Math.max(...candles.map(c => c.h)), minP = Math.min(...candles.map(c => c.l));
+      const maxP = Math.max(...viewBars.map(c => c.h)), minP = Math.min(...viewBars.map(c => c.l));
       const span = Math.max(1, maxP - minP);
       const yOf = p => padT + ((maxP - p) / span) * priceH;
-      const maxV = Math.max(1, ...candles.map(c => c.v || 1));
-      const stepX = w / candles.length;
+      const maxV = Math.max(1, ...viewBars.map(c => c.v || 1));
+      const stepX = w / viewBars.length;
 
       ctx.strokeStyle = '#141923';
       for (let i = 0; i <= 4; i++) {
@@ -450,7 +526,7 @@
       }
 
       const volBase = rect.height - padB;
-      candles.forEach((k, i) => {
+      viewBars.forEach((k, i) => {
         const x = padL + i * stepX + stepX / 2;
         if (i === selectedIdx) { ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(padL + i * stepX, padT, stepX, priceH + gap + volH); }
         const up = k.c >= k.o;
@@ -489,11 +565,12 @@
     function renderRecentCloses() {
       const el = document.getElementById('recentClosesList');
       if (!candles.length) return;
-      const last10 = candles.slice(-10).reverse();
+      const viewBars = candles.slice(-visibleLimit());
+      const last10 = viewBars.slice(-10).reverse();
       const ups = last10.filter(k => k.c >= k.o).length;
       document.getElementById('udStreakTxt').textContent = `${ups} verdes · ${10 - ups} rojas`;
       el.innerHTML = last10.map((k, idx) => {
-        const realIdx = candles.length - 1 - idx;
+        const realIdx = viewBars.length - 1 - idx;
         const pct = (((k.c - k.o) / k.o) * 100).toFixed(2);
         const up = k.c >= k.o;
         const t = new Date(k.t * 1000).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
@@ -525,9 +602,9 @@
           results[f] = scoreBars(bars, f);
         })
       ]);
-      updateStats(); drawCandles(); renderRecentCloses();
+      updateStats(); scheduleDraw(); renderRecentCloses();
 
-      scanStep.textContent = 'Evaluando EMA 9/21/50, RSI, MACD y RVOL...';
+      scanStep.textContent = 'Evaluando EMA 9/21/50, RSI, MACD y memoria...';
       await sleep(320);
 
       const cur = results[tf] || scoreBars(candles, tf);
@@ -537,8 +614,15 @@
           ? { '5m':0.15, '15m':0.35, '1h':0.5 }
           : { '5m':0.25, '15m':0.45, '1h':0.3 };
 
+      const learn = evaluateLearning(lastPrice);
+      const adaptMult = (learn.total >= 5 && learn.wr !== null)
+        ? Math.max(0.85, Math.min(1.15, 0.9 + (learn.wr / 100) * 0.25))
+        : 1;
+
       let weighted = 0;
       frames.forEach(f => { if (results[f]) weighted += results[f].pts * weights[f]; });
+      weighted *= adaptMult;
+
       const aligned = frames.filter(f => results[f] && results[f].dir === (weighted >= 0 ? 'UP' : 'DOWN')).length;
       const upProb = Math.max(15, Math.min(88, Math.round(50 + weighted * 1.45)));
       const downProb = 100 - upProb;
@@ -587,7 +671,7 @@
 
       document.getElementById('reasonsList').innerHTML = [
         `Perfil: <strong>${document.getElementById('strategySel').value}</strong> en <strong>${market} ${tf}</strong>.`,
-        `VWAP: <strong>${fmt(cur.vwap)}</strong> · RSI(14): <strong>${cur.rsi.toFixed(1)}</strong>.`,
+        `VWAP: <strong>${fmt(cur.vwap)}</strong> · RSI(14): <strong>${cur.rsi.toFixed(1)}</strong> · Ajuste memoria: <strong>${adaptMult.toFixed(2)}x</strong>.`,
         `Invalidación: cierre ${tf} ${isUp ? 'bajo ' + fmt(stop) : 'sobre ' + fmt(stop)}.`
       ].map(x => `<li>${x}</li>`).join('');
 
@@ -602,6 +686,9 @@
         ['1h Tendencia', results['1h']?.dir || '--', results['1h']?.dir === 'UP'],
         ['RVOL', `${cur.rvol.toFixed(2)}x`, cur.rvol >= 1]
       ].map(([k, v, ok]) => `<div class="bg-[#090b0f] border border-[#191e29] rounded-xl p-2.5 flex justify-between"><span class="text-zinc-400">${k}</span><strong class="${ok ? 'text-emerald-400' : 'text-rose-400'}">${v}</strong></div>`).join('');
+
+      recordSignalForLearning(dir, tf, entry, target, stop);
+      renderLearningSummary();
 
       lastSignal = { dir, conf, confluence, entry: fmt(entry), target: fmt(target), stop: fmt(stop) };
       const list = JSON.parse(localStorage.getItem(histKey) || '[]');
@@ -626,9 +713,11 @@
 
     const canvasEl = document.getElementById('candlesCanvas');
     const onPickCandle = (ev) => {
+      const viewBars = candles.slice(-visibleLimit());
+      if (!viewBars.length) return;
       const rect = canvasEl.getBoundingClientRect();
       const x = (ev.touches ? ev.touches[0].clientX : ev.clientX) - rect.left;
-      showCandleInfo(Math.max(0, Math.min(candles.length - 1, Math.floor(((x - 6) / (rect.width - 68)) * candles.length))));
+      showCandleInfo(Math.max(0, Math.min(viewBars.length - 1, Math.floor(((x - 6) / (rect.width - 68)) * viewBars.length))));
     };
     canvasEl.addEventListener('click', onPickCandle);
     canvasEl.addEventListener('touchstart', onPickCandle, { passive: true });
@@ -651,9 +740,15 @@
       document.querySelectorAll('.tab-btn').forEach(x => x.classList.remove('tab-active'));
       b.classList.add('tab-active');
       ['analisis', 'updown', 'historial'].forEach(t => document.getElementById('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
+      if (b.dataset.tab === 'historial') renderLearningSummary();
     });
     document.getElementById('btnAnalyze').onclick = runAnalysis;
-    document.getElementById('btnClearHist').onclick = () => { localStorage.removeItem(histKey); renderHist(); };
+    document.getElementById('btnClearHist').onclick = () => {
+      localStorage.removeItem(histKey);
+      localStorage.removeItem(LEARN_KEY);
+      renderHist();
+      renderLearningSummary();
+    };
     document.getElementById('btnAlert').onclick = async () => {
       const base = backendInput.value.replace(/\/+$/, '');
       const s = lastSignal;
@@ -677,6 +772,7 @@
       const age = lastTickAt ? Math.floor((Date.now() - lastTickAt) / 1000) : 0;
       document.getElementById('ageTxt').textContent = `tick: ${age}s`;
       if (age >= 6) { document.getElementById('livePill').textContent = `● ${market} · SYNC`; fetchMarket(); }
+      if (lastPrice && (rem % 5 === 0)) evaluateLearning(lastPrice);
     }, 1000);
 
     fetchMarket();
