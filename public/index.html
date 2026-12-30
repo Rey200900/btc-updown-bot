@@ -107,7 +107,10 @@
         <div class="text-zinc-400" id="ciSub"></div>
       </div>
       <canvas id="candlesCanvas" class="w-full h-72 block touch-none rounded-xl bg-[#07090d]"></canvas>
-      <div class="text-[10px] text-zinc-500 text-center">Toca o desliza sobre cualquier vela · Volumen abajo · EMA 9/21/50</div>
+      <div class="flex items-center justify-between text-[10px] text-zinc-500 px-1">
+        <span>Flecha: entrada/dirección · Zonas: rebote</span>
+        <span id="intelBadge" class="font-mono text-zinc-400">Intel: local</span>
+      </div>
     </section>
 
     <nav class="grid grid-cols-3 text-sm border-b border-[#1c212d] text-zinc-400">
@@ -142,7 +145,7 @@
 
         <div id="dirTxt" class="text-3xl font-extrabold tracking-tight">LISTO</div>
         <div id="thesisTxt" class="text-sm text-zinc-200 leading-relaxed">
-          Con <strong>Auto (IA)</strong> el bot deduce la espera según el tiempo restante de vela, volumen y riesgo de rebote.
+          Con <strong>Auto (IA)</strong> y soporte externo el bot filtra volumen muerto y muestra zonas de rebote en vivo.
         </div>
 
         <div class="grid grid-cols-3 gap-2 pt-1">
@@ -189,21 +192,21 @@
     <section id="tab-updown" class="space-y-3 hidden">
       <div class="card p-4 space-y-3">
         <div class="flex items-center justify-between">
-          <span class="text-xs uppercase tracking-wider text-zinc-400">Balance Up / Down</span>
+          <span class="text-xs uppercase tracking-wider text-zinc-400">Balance Up / Down · LIVE</span>
           <span id="udRatioTxt" class="text-xs font-mono text-zinc-300">-- / --</span>
         </div>
         <div class="w-full h-3 rounded-full bg-rose-500/30 overflow-hidden flex">
-          <div id="udUpBar" class="h-full bg-emerald-400 transition-all duration-300" style="width:50%"></div>
-          <div id="udDownBar" class="h-full bg-rose-400 transition-all duration-300" style="width:50%"></div>
+          <div id="udUpBar" class="h-full bg-emerald-400 transition-all duration-200" style="width:50%"></div>
+          <div id="udDownBar" class="h-full bg-rose-400 transition-all duration-200" style="width:50%"></div>
         </div>
         <div class="grid grid-cols-2 gap-2">
           <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
             <div class="text-xs text-emerald-300">SUBIR (UP)</div>
-            <div id="upProb" class="text-2xl font-bold text-emerald-400">--%</div>
+            <div id="upProb" class="text-2xl font-bold text-emerald-400 tabular-nums">--%</div>
           </div>
           <div class="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30">
             <div class="text-xs text-rose-300">BAJAR (DOWN)</div>
-            <div id="downProb" class="text-2xl font-bold text-rose-400">--%</div>
+            <div id="downProb" class="text-2xl font-bold text-rose-400 tabular-nums">--%</div>
           </div>
         </div>
         <div id="udEngines" class="grid grid-cols-2 gap-2 text-xs"></div>
@@ -292,11 +295,12 @@
     let market = 'PERP', tf = '15m', candles = [], lastPrice = 0, stats24 = null;
     let activeTrade = null, pendingSetup = null, lastSignal = null, selectedIdx = null;
     let wsKline = null, wsTick = null, lastTickAt = 0, isAnalyzing = false, rafPending = false;
+    let bounceZones = { support: null, resistance: null }, externalIntel = null;
     const tickBuffer = [];
     const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v10_3';
-    const LEARN_KEY = 'btc_bot_learning_v3_3';
+    const histKey = 'btc_updown_hist_pro_v10_4';
+    const LEARN_KEY = 'btc_bot_learning_v3_4';
 
     const lowSpec = () => Boolean(navigator.deviceMemory && navigator.deviceMemory <= 4) || Boolean(navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
     const perfCapDpr = () => Math.min(window.devicePixelRatio || 1, lowSpec() ? 1.25 : 2);
@@ -335,6 +339,79 @@
         pv += typ * v; vol += v;
       }
       return vol ? pv / vol : lastPrice;
+    }
+
+    function computeBounceZones(bars) {
+      if (!bars.length) return { support: null, resistance: null };
+      const slice = bars.slice(-20);
+      const support = Math.min(...slice.map(b => b.l));
+      const resistance = Math.max(...slice.map(b => b.h));
+      return { support, resistance };
+    }
+
+    async function fetchExternalIntel() {
+      const base = backendInput.value.replace(/\/+$/, '');
+      try {
+        const r = await fetch(`${base}/api/intel?symbol=BTCUSDT&market=${market}`, { cache: 'no-store' });
+        if (!r.ok) throw new Error('no-intel');
+        const d = await r.json();
+        externalIntel = d;
+        document.getElementById('intelBadge').textContent = `Intel: ${d.source || 'backend'}`;
+        return d;
+      } catch {
+        const now = Date.now();
+        const recent = tickBuffer.filter(t => now - t.ts <= 45000);
+        const delta = recent.length >= 2 ? recent.at(-1).p - recent[0].p : 0;
+        const cur = candles.at(-1);
+        const wickBias = cur ? ((cur.h - Math.max(cur.o, cur.c)) - (Math.min(cur.o, cur.c) - cur.l)) : 0;
+        const bias = (delta * 0.6 - wickBias * 0.4) >= 0 ? 'UP' : 'DOWN';
+        externalIntel = { source: 'micro-local', bias, delta };
+        document.getElementById('intelBadge').textContent = 'Intel: micro-local';
+        return externalIntel;
+      }
+    }
+
+    function updateRealtimeUpDown() {
+      if (!candles.length || !lastPrice) return;
+      const cur = candles.at(-1);
+      const closes = candles.map(b => b.c);
+      const e20 = emaSeries(closes, 20).at(-1) || lastPrice;
+      const e50 = emaSeries(closes, 50).at(-1) || lastPrice;
+      const vwap = calcVWAP(candles);
+      const rsi = calcRSI(closes, 14);
+      const now = Date.now();
+      const recent = tickBuffer.filter(t => now - t.ts <= 30000);
+      const tickDelta = recent.length >= 2 ? recent.at(-1).p - recent[0].p : 0;
+
+      let pts = 0;
+      pts += (cur.c >= cur.o ? 14 : -14);
+      pts += (lastPrice >= vwap ? 12 : -12);
+      pts += (e20 >= e50 ? 12 : -12);
+      pts += (rsi > 55 ? 8 : rsi < 45 ? -8 : 0);
+      pts += (tickDelta > 0 ? 10 : tickDelta < 0 ? -10 : 0);
+      if (externalIntel?.bias === 'UP') pts += 8;
+      else if (externalIntel?.bias === 'DOWN') pts -= 8;
+
+      const upProb = Math.max(15, Math.min(88, Math.round(50 + pts * 0.85)));
+      const downProb = 100 - upProb;
+
+      document.getElementById('upProb').textContent = upProb + '%';
+      document.getElementById('downProb').textContent = downProb + '%';
+      document.getElementById('udRatioTxt').textContent = `${upProb}% UP · ${downProb}% DOWN`;
+      document.getElementById('udUpBar').style.width = upProb + '%';
+      document.getElementById('udDownBar').style.width = downProb + '%';
+
+      const flowDir = tickDelta > 4 ? 'UP' : tickDelta < -4 ? 'DOWN' : (cur.c >= cur.o ? 'UP' : 'DOWN');
+      const structDir = e20 >= e50 ? 'UP' : 'DOWN';
+      const vwapDir = lastPrice >= vwap ? 'UP' : 'DOWN';
+      const intelDir = externalIntel?.bias || 'NEUTRAL';
+
+      document.getElementById('udEngines').innerHTML = [
+        ['Flujo Tick', flowDir, flowDir === 'UP'],
+        ['Estructura', structDir, structDir === 'UP'],
+        ['VWAP Bias', vwapDir, vwapDir === 'UP'],
+        ['Ayudante', intelDir, intelDir === 'UP']
+      ].map(([k, v, ok]) => `<div class="bg-[#090b0f] border border-[#191e29] rounded-xl p-2.5 flex justify-between"><span class="text-zinc-400">${k}</span><strong class="${ok ? 'text-emerald-400' : 'text-amber-300'}">${v}</strong></div>`).join('');
     }
 
     function silentRectifier(dir) {
@@ -428,7 +505,6 @@
         if (remSec <= 65) return 0;
         return Math.min(manual, Math.max(0, remSec - 45));
       }
-      // Ayudante externo (deducción automática por ciclo de vela + liquidez + verificadores)
       if (remSec <= 75 || elapsedRatio >= 0.85) return 0;
       if (isTactical && rvol < 0.85) return 0;
       let sec = 60;
@@ -453,6 +529,7 @@
       recordSignalForLearning(setup.dir, setup.tf, entryPrice, target, stop, setup.candleCloseAt, setup.waitSec || 0, setup.isAutoWait || false, setup.rvol ?? 1);
       renderLearningSummary();
       lastSignal = { dir: setup.dir, conf: setup.conf, confluence: setup.confluence, entry: fmt(entryPrice), target: fmt(target), stop: fmt(stop) };
+      scheduleDraw();
     }
 
     function updatePendingSetup() {
@@ -606,7 +683,7 @@
         const cur = candles.at(-1);
         cur.c = price; if (price > cur.h) cur.h = price; if (price < cur.l) cur.l = price;
       }
-      updateStats(); updateLiveTradeMonitor(); scheduleDraw();
+      updateStats(); updateRealtimeUpDown(); updateLiveTradeMonitor(); scheduleDraw();
     }
 
     function connectWS() {
@@ -621,7 +698,8 @@
           if (candles.length && candles.at(-1).t === bar.t) candles[candles.length - 1] = bar;
           else if (!candles.length || bar.t > candles.at(-1).t) { candles.push(bar); if (candles.length > 90) candles.shift(); }
           lastTickAt = Date.now(); lastPrice = bar.c; mtfCache[tf] = candles.slice();
-          updateStats(); updateLiveTradeMonitor(); scheduleDraw(); renderRecentCloses();
+          bounceZones = computeBounceZones(candles);
+          updateStats(); updateRealtimeUpDown(); updateLiveTradeMonitor(); scheduleDraw(); renderRecentCloses();
         };
         wsTick = new WebSocket(`${baseWs}/btcusdt@aggTrade`);
         wsTick.onmessage = (ev) => { const t = JSON.parse(ev.data); if (t && t.p) applyTickPrice(+t.p, t.T || t.E); };
@@ -651,12 +729,13 @@
     async function fetchMarket() {
       const t0 = performance.now();
       try {
-        const [bars] = await Promise.all([fetchTF(tf), fetch24hTicker()]);
+        const [bars] = await Promise.all([fetchTF(tf), fetch24hTicker(), fetchExternalIntel()]);
         candles = bars; mtfCache[tf] = candles.slice();
+        bounceZones = computeBounceZones(candles);
         lastPrice = stats24?.last || candles.at(-1).c; lastTickAt = Date.now();
         document.getElementById('latencyTxt').textContent = Math.round(performance.now() - t0) + ' ms';
       } catch { document.getElementById('livePill').textContent = `● ${market} · RETRY`; }
-      updateStats(); updateLiveTradeMonitor(); scheduleDraw(); renderRecentCloses(); renderLearningSummary(); connectWS();
+      updateStats(); updateRealtimeUpDown(); updateLiveTradeMonitor(); scheduleDraw(); renderRecentCloses(); renderLearningSummary(); connectWS();
     }
 
     function updateStats() {
@@ -709,6 +788,7 @@
       const maxP = Math.max(...viewBars.map(c => c.h)), minP = Math.min(...viewBars.map(c => c.l));
       const span = Math.max(1, maxP - minP), yOf = p => padT + ((maxP - p) / span) * priceH;
       const maxV = Math.max(1, ...viewBars.map(c => c.v || 1)), stepX = w / viewBars.length;
+
       ctx.strokeStyle = '#141923';
       for (let i = 0; i <= 4; i++) {
         const y = padT + (priceH / 4) * i;
@@ -716,6 +796,19 @@
         ctx.fillStyle = '#6b7280'; ctx.font = '10px monospace';
         ctx.fillText((maxP - (span / 4) * i).toFixed(1), rect.width - padR + 5, y + 3);
       }
+
+      // Zonas de rebote (soporte/resistencia locales)
+      if (bounceZones.support && bounceZones.support >= minP && bounceZones.support <= maxP) {
+        const ys = yOf(bounceZones.support);
+        ctx.fillStyle = 'rgba(16,185,129,0.09)';
+        ctx.fillRect(padL, ys - 5, w, 10);
+      }
+      if (bounceZones.resistance && bounceZones.resistance >= minP && bounceZones.resistance <= maxP) {
+        const yr = yOf(bounceZones.resistance);
+        ctx.fillStyle = 'rgba(244,63,94,0.09)';
+        ctx.fillRect(padL, yr - 5, w, 10);
+      }
+
       const volBase = rect.height - padB;
       viewBars.forEach((k, i) => {
         const x = padL + i * stepX + stepX / 2;
@@ -728,12 +821,41 @@
         const vh = ((k.v || 1) / maxV) * volH;
         ctx.globalAlpha = 0.55; ctx.fillRect(x - Math.max(1.5, stepX * 0.34), volBase - vh, Math.max(3, stepX * 0.68), vh); ctx.globalAlpha = 1;
       });
+
       const drawLine = (arr, color) => {
         ctx.strokeStyle = color; ctx.lineWidth = 1.25; ctx.beginPath();
         arr.forEach((v, i) => { const x = padL + i * stepX + stepX / 2, y = yOf(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
         ctx.stroke();
       };
       drawLine(e9, '#38bdf8'); drawLine(e21, '#fbbf24'); drawLine(e50, '#e879f9');
+
+      // Flecha animada de entrada + dirección
+      const markerPrice = activeTrade?.entry ?? pendingSetup?.triggerPrice;
+      const markerDir = activeTrade?.dir ?? pendingSetup?.dir;
+      if (markerPrice && markerDir && markerPrice >= minP && markerPrice <= maxP) {
+        const yEnt = yOf(markerPrice);
+        const isUp = markerDir === 'SUBIR';
+        const bob = Math.sin(Date.now() / 190) * 3.5;
+        const xLast = padL + (viewBars.length - 1) * stepX + stepX / 2;
+
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = isUp ? 'rgba(52,211,153,0.75)' : 'rgba(251,113,133,0.75)';
+        ctx.beginPath(); ctx.moveTo(padL, yEnt); ctx.lineTo(rect.width - padR, yEnt); ctx.stroke();
+        ctx.setLineDash([]);
+
+        const ay = yEnt + bob;
+        ctx.fillStyle = isUp ? '#34d399' : '#fb7185';
+        ctx.beginPath();
+        if (isUp) {
+          ctx.moveTo(xLast, ay - 9); ctx.lineTo(xLast - 6, ay + 3); ctx.lineTo(xLast + 6, ay + 3);
+        } else {
+          ctx.moveTo(xLast, ay + 9); ctx.lineTo(xLast - 6, ay - 3); ctx.lineTo(xLast + 6, ay - 3);
+        }
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+
       const yLast = yOf(lastPrice);
       ctx.setLineDash([4,4]); ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(padL, yLast); ctx.lineTo(rect.width - padR, yLast); ctx.stroke();
@@ -762,19 +884,20 @@
     async function runAnalysis() {
       if (isAnalyzing) return; isAnalyzing = true; haptic('medium');
       const scanBox = document.getElementById('scanBox'), scanStep = document.getElementById('scanStepTxt');
-      scanBox.classList.remove('hidden'); scanStep.textContent = 'Rastreando velas previas y 5m/15m/1h...';
+      scanBox.classList.remove('hidden'); scanStep.textContent = 'Consultando ayudantes y 5m/15m/1h...';
       const frames = ['5m', '15m', '1h'], results = {};
       await Promise.all([
         fetch24hTicker(),
+        fetchExternalIntel(),
         ...frames.map(async (f) => {
           const bars = await fetchTF(f); mtfCache[f] = bars;
-          if (f === tf) { candles = bars; lastPrice = stats24?.last || bars.at(-1).c; }
+          if (f === tf) { candles = bars; lastPrice = stats24?.last || bars.at(-1).c; bounceZones = computeBounceZones(candles); }
           results[f] = scoreBars(bars, f);
         })
       ]);
-      updateStats(); scheduleDraw(); renderRecentCloses();
+      updateStats(); updateRealtimeUpDown(); scheduleDraw(); renderRecentCloses();
       scanStep.textContent = 'Deduciendo ventana óptima y verificadores...';
-      await sleep(160);
+      await sleep(140);
 
       const cur = results[tf] || scoreBars(candles, tf), prevInfo = analyzePrevCandles(candles);
       const weights = document.getElementById('strategySel').value === 'Scalp 5m / Flujo'
@@ -786,6 +909,8 @@
       const learn = evaluateLearning(lastPrice);
       const adaptMult = (learn.total >= 5 && learn.wr !== null) ? Math.max(0.85, Math.min(1.15, 0.9 + (learn.wr / 100) * 0.25)) : 1;
       let weighted = 0; frames.forEach(f => { if (results[f]) weighted += results[f].pts * weights[f]; });
+      if (externalIntel?.bias === 'UP') weighted += 6;
+      else if (externalIntel?.bias === 'DOWN') weighted -= 6;
       weighted *= adaptMult;
 
       const aligned = frames.filter(f => results[f] && results[f].dir === (weighted >= 0 ? 'UP' : 'DOWN')).length;
@@ -797,9 +922,11 @@
       const h1Dir = results['1h']?.dir;
       const balanceBias = upProb >= 60 ? 'UP' : downProb <= 40 ? 'DOWN' : null;
       const rsiMid = cur.rsi >= 46 && cur.rsi <= 58;
-      const canTactical = aligned === 1 && h1Dir && balanceBias === h1Dir && rsiMid && bounce.penalty < 22;
+      const canTactical = aligned === 1 && h1Dir && balanceBias === h1Dir && rsiMid && bounce.penalty < 22 && cur.rvol >= 0.55;
 
-      const hardNeutral = (aligned < 2 && Math.abs(weighted) < 12 && !canTactical) || (bounce.penalty >= 22 && cur.rvol < 1.1) || (rect.passes === 0 && !canTactical);
+      const lowLiquidity = cur.rvol < 0.45;
+      const m5AgainstTrend = results['5m'] && results['1h'] && results['5m'].dir !== 'NEUTRAL' && results['5m'].dir !== results['1h'].dir && cur.rvol < 0.75;
+      const hardNeutral = lowLiquidity || m5AgainstTrend || (aligned < 2 && Math.abs(weighted) < 12 && !canTactical) || (bounce.penalty >= 22 && cur.rvol < 1.1) || (rect.passes === 0 && !canTactical);
       const isTactical = !hardNeutral && canTactical;
       const dir = hardNeutral ? 'ESPERAR' : rawDir, isUp = dir === 'SUBIR';
       const conf = hardNeutral
@@ -857,11 +984,15 @@
         }
       }
 
-      document.getElementById('thesisTxt').textContent = hardNeutral
-        ? `Verificadores en cautela (${bounce.label}) o MTF dividido (${aligned}/3). Quedan ${remSec}s de vela.`
-        : waitSec > 0
-          ? `Espera deducida: ${waitSec}s (quedan ${remSec}s de vela) o retroceso a ${fmt(pendingSetup.triggerPrice)}.`
-          : `Entrada directa en ${fmt(lastPrice)} para proteger el cierre (${remSec}s restantes · RVOL ${cur.rvol.toFixed(2)}x).`;
+      document.getElementById('thesisTxt').textContent = lowLiquidity
+        ? `Liquidez débil (RVOL ${cur.rvol.toFixed(2)}x < 0.45x). Bloqueo preventivo para evitar cierre en rebote.`
+        : m5AgainstTrend
+          ? `5m en contra de 1h con volumen bajo (${cur.rvol.toFixed(2)}x). Mejor esperar confirmación.`
+          : hardNeutral
+            ? `Verificadores en cautela (${bounce.label}) o MTF dividido (${aligned}/3). Quedan ${remSec}s de vela.`
+            : waitSec > 0
+              ? `Espera deducida: ${waitSec}s (quedan ${remSec}s de vela) o retroceso a ${fmt(pendingSetup.triggerPrice)}.`
+              : `Entrada directa en ${fmt(lastPrice)} para proteger el cierre (${remSec}s restantes · RVOL ${cur.rvol.toFixed(2)}x).`;
 
       document.getElementById('rsiVal').textContent = cur.rsi.toFixed(1);
       document.getElementById('macdVal').textContent = (cur.hist >= 0 ? '+' : '') + cur.hist.toFixed(1);
@@ -875,25 +1006,16 @@
 
       document.getElementById('reasonsList').innerHTML = [
         `Velas previas (5): racha de <strong>${prevInfo.streak}</strong> · rango medio <strong>$${Math.round(prevInfo.avgRange)}</strong>.`,
-        `VWAP: <strong>${fmt(cur.vwap)}</strong> · Rebote: <strong>${bounce.label}</strong> · Memoria: <strong>${adaptMult.toFixed(2)}x</strong>.`,
+        `VWAP: <strong>${fmt(cur.vwap)}</strong> · Rebote: <strong>${bounce.label}</strong> · Ayudante: <strong>${externalIntel?.source || 'local'}</strong>.`,
         `Espera IA: <strong>${waitSec}s</strong> (restante de vela: <strong>${remSec}s</strong> · modo <strong>${isAutoWait ? 'Auto' : 'Manual'}</strong>).`
       ].map(x => `<li>${x}</li>`).join('');
 
-      document.getElementById('upProb').textContent = upProb + '%'; document.getElementById('downProb').textContent = downProb + '%';
-      document.getElementById('udRatioTxt').textContent = `${upProb}% UP · ${downProb}% DOWN`;
-      document.getElementById('udUpBar').style.width = upProb + '%'; document.getElementById('udDownBar').style.width = downProb + '%';
-      document.getElementById('udEngines').innerHTML = [
-        ['5m Flujo', results['5m']?.dir || '--', results['5m']?.dir === 'UP'],
-        ['15m Estructura', results['15m']?.dir || '--', results['15m']?.dir === 'UP'],
-        ['1h Tendencia', results['1h']?.dir || '--', results['1h']?.dir === 'UP'],
-        ['Previas', prevInfo.bias, prevInfo.bias === 'UP']
-      ].map(([k, v, ok]) => `<div class="bg-[#090b0f] border border-[#191e29] rounded-xl p-2.5 flex justify-between"><span class="text-zinc-400">${k}</span><strong class="${ok ? 'text-emerald-400' : 'text-amber-300'}">${v}</strong></div>`).join('');
-
+      updateRealtimeUpDown();
       updateLiveTradeMonitor();
       const list = JSON.parse(localStorage.getItem(histKey) || '[]');
       list.unshift({ dir, isNote: hardNeutral, tactical: isTactical, isAutoWait, tf, market, prob: conf, confluence, rvol: cur.rvol, waitSec, price: fmt(lastPrice), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
       localStorage.setItem(histKey, JSON.stringify(list.slice(0, 25)));
-      renderHist(); scanBox.classList.add('hidden'); isAnalyzing = false;
+      renderHist(); scanBox.classList.add('hidden'); isAnalyzing = false; scheduleDraw();
     }
 
     function renderHist() {
@@ -934,12 +1056,13 @@
       document.querySelectorAll('.tab-btn').forEach(x => x.classList.remove('tab-active')); b.classList.add('tab-active');
       ['analisis', 'updown', 'historial'].forEach(t => document.getElementById('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
       if (b.dataset.tab === 'historial') renderLearningSummary();
+      if (b.dataset.tab === 'updown') updateRealtimeUpDown();
     });
     document.getElementById('btnAnalyze').onclick = runAnalysis;
     document.getElementById('btnClearHist').onclick = () => {
       haptic('rigid');
       localStorage.removeItem(histKey); localStorage.removeItem(LEARN_KEY);
-      activeTrade = null; pendingSetup = null; updateLiveTradeMonitor(); renderHist(); renderLearningSummary();
+      activeTrade = null; pendingSetup = null; updateLiveTradeMonitor(); renderHist(); renderLearningSummary(); scheduleDraw();
     };
     document.getElementById('btnAlert').onclick = async () => {
       haptic('light');
@@ -962,6 +1085,7 @@
       document.getElementById('ageTxt').textContent = `tick: ${age}s`;
       if (age >= 6) { document.getElementById('livePill').textContent = `● ${market} · SYNC`; fetchMarket(); }
       updateLiveTradeMonitor();
+      if (activeTrade || pendingSetup) scheduleDraw();
       if (lastPrice && (rem % 5 === 0)) evaluateLearning(lastPrice);
     }, 1000);
 
