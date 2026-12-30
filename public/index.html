@@ -47,6 +47,8 @@
           <div class="text-xs text-zinc-400 mt-0.5">
             <span id="chgTxt" class="text-zinc-400 font-medium">--% 24h</span>
             <span class="mx-1.5">·</span>
+            <span>Open <strong id="openCandleTxt" class="text-zinc-200">$--,---</strong></span>
+            <span class="mx-1.5">·</span>
             <span>VWAP <strong id="vwapTxt" class="text-zinc-200">$--,---</strong></span>
           </div>
         </div>
@@ -109,6 +111,7 @@
           <div class="flex items-center gap-2 flex-wrap text-xs">
             <span id="confluencePill" class="px-2 py-0.5 rounded bg-black/40 font-mono text-zinc-200">Confluencia --/100</span>
             <span id="regimePill" class="px-2 py-0.5 rounded bg-black/40 uppercase tracking-wide text-zinc-300">ESPERANDO</span>
+            <span id="liveTradeState" class="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono">SIN SEÑAL</span>
           </div>
           <div class="text-right">
             <div class="text-[10px] uppercase tracking-wider text-zinc-400">Confianza</div>
@@ -118,12 +121,12 @@
 
         <div id="dirTxt" class="text-3xl font-extrabold tracking-tight">LISTO</div>
         <div id="thesisTxt" class="text-sm text-zinc-200 leading-relaxed">
-          Pulsa <strong>Ejecutar análisis</strong> para forzar sincronización fresca y evaluar 5m, 15m y 1h.
+          Pulsa <strong>Ejecutar análisis</strong> para fijar una tesis de vela con filtro anti-rebote y monitoreo hasta el cierre.
         </div>
 
         <div class="grid grid-cols-3 gap-2 pt-1">
           <div class="rounded-xl bg-black/35 border border-white/10 p-2.5">
-            <div class="text-[10px] text-zinc-400">Entrada</div>
+            <div class="text-[10px] text-zinc-400">Entrada fija</div>
             <div id="entryTxt" class="text-sm font-mono font-bold text-white mt-0.5">$--,---</div>
           </div>
           <div class="rounded-xl bg-black/35 border border-white/10 p-2.5">
@@ -134,6 +137,11 @@
             <div class="text-[10px] text-rose-300">Límite / Stop</div>
             <div id="stopTxt" class="text-sm font-mono font-bold text-rose-300 mt-0.5">$--,---</div>
           </div>
+        </div>
+
+        <div class="rounded-xl bg-black/30 border border-white/10 px-3 py-2 text-xs flex items-center justify-between gap-2 flex-wrap">
+          <span class="text-zinc-400">Riesgo rebote cierre: <strong id="bounceRiskTxt" class="text-zinc-200">--</strong></span>
+          <span class="text-zinc-400 font-mono">PnL flotante: <strong id="livePnlTxt">--</strong></span>
         </div>
       </div>
 
@@ -241,12 +249,13 @@
       mb.className = 'text-[11px] px-2 py-0.5 rounded-md bg-amber-400/20 text-amber-300 font-semibold';
     }
 
-    let market = 'PERP', tf = '15m', candles = [], lastPrice = 0, stats24 = null, lastSignal = null;
-    let selectedIdx = null, wsKline = null, wsTick = null, lastTickAt = 0, isAnalyzing = false, rafPending = false;
+    let market = 'PERP', tf = '15m', candles = [], lastPrice = 0, stats24 = null;
+    let activeTrade = null, lastSignal = null, selectedIdx = null;
+    let wsKline = null, wsTick = null, lastTickAt = 0, isAnalyzing = false, rafPending = false;
     const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v6';
-    const LEARN_KEY = 'btc_bot_learning_v1';
+    const histKey = 'btc_updown_hist_pro_v7';
+    const LEARN_KEY = 'btc_bot_learning_v2';
 
     const lowSpec = () => Boolean(navigator.deviceMemory && navigator.deviceMemory <= 4) || Boolean(navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
     const perfCapDpr = () => Math.min(window.devicePixelRatio || 1, lowSpec() ? 1.25 : 2);
@@ -287,15 +296,71 @@
       return vol ? pv / vol : lastPrice;
     }
 
-    function recordSignalForLearning(dir, tfVal, priceVal, targetVal, stopVal) {
+    function calcBounceRisk(bars, dir, rsi, vwap) {
+      if (!bars.length || dir === 'ESPERAR') return { label: 'N/A', penalty: 0 };
+      const lows = bars.slice(-16).map(b => b.l);
+      const highs = bars.slice(-16).map(b => b.h);
+      const minRec = Math.min(...lows);
+      const maxRec = Math.max(...highs);
+      const cur = bars.at(-1);
+      const lowerWick = Math.max(0, Math.min(cur.o, cur.c) - cur.l);
+      const upperWick = Math.max(0, cur.h - Math.max(cur.o, cur.c));
+      const body = Math.max(0.1, Math.abs(cur.c - cur.o));
+
+      let risk = 0;
+      if (dir === 'BAJAR') {
+        const distLowPct = ((lastPrice - minRec) / Math.max(1, minRec)) * 100;
+        if (distLowPct < 0.25) risk += 35;
+        if (rsi < 34) risk += 25;
+        if (lowerWick > body * 1.4) risk += 25;
+        if (lastPrice < vwap * 0.992) risk += 15;
+      } else if (dir === 'SUBIR') {
+        const distHighPct = ((maxRec - lastPrice) / Math.max(1, maxRec)) * 100;
+        if (distHighPct < 0.25) risk += 35;
+        if (rsi > 68) risk += 25;
+        if (upperWick > body * 1.4) risk += 25;
+        if (lastPrice > vwap * 1.008) risk += 15;
+      }
+      const label = risk >= 60 ? 'ALTO (Rebote probable)' : risk >= 30 ? 'MEDIO' : 'BAJO';
+      return { label, penalty: Math.min(28, Math.round(risk * 0.28)) };
+    }
+
+    function updateLiveTradeMonitor() {
+      const badge = document.getElementById('liveTradeState');
+      const pnlEl = document.getElementById('livePnlTxt');
+      if (!activeTrade || !lastPrice) {
+        badge.textContent = 'SIN SEÑAL';
+        badge.className = 'px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono';
+        pnlEl.textContent = '--';
+        pnlEl.className = 'text-zinc-300';
+        return;
+      }
+      const isUp = activeTrade.dir === 'SUBIR';
+      const pnlPct = isUp
+        ? ((lastPrice - activeTrade.entry) / activeTrade.entry) * 100
+        : ((activeTrade.entry - lastPrice) / activeTrade.entry) * 100;
+
+      const hitTarget = isUp ? lastPrice >= activeTrade.target : lastPrice <= activeTrade.target;
+      const hitStop = isUp ? lastPrice <= activeTrade.stop : lastPrice >= activeTrade.stop;
+      const expired = Date.now() >= activeTrade.candleCloseAt;
+
+      let state = 'ACTIVA';
+      let cls = 'bg-sky-500/20 text-sky-300';
+      if (hitTarget) { state = 'OBJ. TOCADO'; cls = 'bg-emerald-500/20 text-emerald-300'; }
+      else if (hitStop) { state = 'STOP TOCADO'; cls = 'bg-rose-500/20 text-rose-300'; }
+      else if (expired) { state = pnlPct >= 0 ? 'CIERRE +OK' : 'CIERRE -REBOTE'; cls = pnlPct >= 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'; }
+      else if (pnlPct < -0.18) { state = 'RIESGO REBOTE'; cls = 'bg-amber-500/20 text-amber-300'; }
+
+      badge.textContent = state;
+      badge.className = `px-2 py-0.5 rounded font-mono ${cls}`;
+      pnlEl.textContent = `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%`;
+      pnlEl.className = pnlPct >= 0 ? 'text-emerald-400' : 'text-rose-400';
+    }
+
+    function recordSignalForLearning(dir, tfVal, priceVal, targetVal, stopVal, closeAt) {
       if (dir === 'ESPERAR') return;
-      const tfMs = (tfSeconds[tfVal] || 900) * 1000;
       const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
-      db.unshift({
-        id: Date.now(), tf: tfVal, dir,
-        entry: priceVal, target: targetVal, stop: stopVal,
-        expiresAt: Date.now() + tfMs, status: 'OPEN'
-      });
+      db.unshift({ id: Date.now(), tf: tfVal, dir, entry: priceVal, target: targetVal, stop: stopVal, expiresAt: closeAt, status: 'OPEN' });
       localStorage.setItem(LEARN_KEY, JSON.stringify(db.slice(0, 120)));
     }
 
@@ -324,18 +389,15 @@
       const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
       const closed = db.filter(x => x.status !== 'OPEN');
       const wins = closed.filter(x => x.status.startsWith('WIN')).length;
-      const wr = closed.length ? Math.round((wins / closed.length) * 100) : null;
-      return { total: closed.length, wins, wr };
+      return { total: closed.length, wins, wr: closed.length ? Math.round((wins / closed.length) * 100) : null };
     }
 
     function renderLearningSummary() {
       const st = evaluateLearning(lastPrice);
       const el = document.getElementById('learnSummary');
-      if (!st.total) {
-        el.textContent = 'Memoria de aciertos: sin cierres evaluados aún.';
-      } else {
-        el.textContent = `Memoria de aciertos: ${st.wins}/${st.total} (${st.wr}% win-rate · peso adaptativo activo)`;
-      }
+      el.textContent = st.total
+        ? `Memoria de aciertos: ${st.wins}/${st.total} (${st.wr}% win-rate · peso adaptativo activo)`
+        : 'Memoria de aciertos: sin cierres evaluados aún.';
     }
 
     function scoreBars(bars, frame) {
@@ -354,13 +416,9 @@
       const vwap = calcVWAP(bars);
       const last = bars.at(-1) || { o:lastPrice, c:lastPrice };
       let pts = 0;
-      if (frame === '5m') {
-        pts += (last.c >= vwap ? 12 : -12) + (rvol > 1.2 ? (last.c >= last.o ? 12 : -12) : 0) + (rsi > 55 ? 8 : rsi < 45 ? -8 : 0);
-      } else if (frame === '1h') {
-        pts += (e20 >= e50 ? 18 : -18) + (hist >= 0 ? 12 : -12) + (last.c >= e50 ? 10 : -10);
-      } else {
-        pts += (e20 >= e50 ? 14 : -14) + (hist >= 0 ? 10 : -10) + (rsi > 53 ? 8 : rsi < 47 ? -8 : 0);
-      }
+      if (frame === '5m') pts += (last.c >= vwap ? 12 : -12) + (rvol > 1.2 ? (last.c >= last.o ? 12 : -12) : 0) + (rsi > 55 ? 8 : rsi < 45 ? -8 : 0);
+      else if (frame === '1h') pts += (e20 >= e50 ? 18 : -18) + (hist >= 0 ? 12 : -12) + (last.c >= e50 ? 10 : -10);
+      else pts += (e20 >= e50 ? 14 : -14) + (hist >= 0 ? 10 : -10) + (rsi > 53 ? 8 : rsi < 47 ? -8 : 0);
       return { dir: pts >= 8 ? 'UP' : pts <= -8 ? 'DOWN' : 'NEUTRAL', pts, rsi, hist, e20, e50, rvol, atr, vwap };
     }
 
@@ -381,6 +439,7 @@
         if (price < cur.l) cur.l = price;
       }
       updateStats();
+      updateLiveTradeMonitor();
       scheduleDraw();
     }
 
@@ -400,7 +459,7 @@
           lastTickAt = Date.now();
           lastPrice = bar.c;
           mtfCache[tf] = candles.slice();
-          updateStats(); scheduleDraw(); renderRecentCloses();
+          updateStats(); updateLiveTradeMonitor(); scheduleDraw(); renderRecentCloses();
         };
         wsTick = new WebSocket(`${baseWs}/btcusdt@aggTrade`);
         wsTick.onmessage = (ev) => {
@@ -446,7 +505,7 @@
       } catch {
         document.getElementById('livePill').textContent = `● ${market} · RETRY`;
       }
-      updateStats(); scheduleDraw(); renderRecentCloses(); renderLearningSummary(); connectWS();
+      updateStats(); updateLiveTradeMonitor(); scheduleDraw(); renderRecentCloses(); renderLearningSummary(); connectWS();
     }
 
     function updateStats() {
@@ -455,10 +514,12 @@
       const min24 = stats24?.low || Math.min(...candles.map(x => x.l));
       const pct = stats24?.chg ?? (((lastPrice - candles[0].o) / candles[0].o) * 100);
       const vwap = calcVWAP(candles);
+      const openC = candles.at(-1)?.o || lastPrice;
       document.getElementById('priceTxt').textContent = '$' + lastPrice.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
       const chg = document.getElementById('chgTxt');
       chg.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}% 24h`;
       chg.className = (pct >= 0 ? 'text-emerald-400' : 'text-rose-400') + ' font-medium';
+      document.getElementById('openCandleTxt').textContent = '$' + Math.round(openC).toLocaleString('en-US');
       document.getElementById('vwapTxt').textContent = '$' + Math.round(vwap).toLocaleString('en-US');
       document.getElementById('highTxt').textContent = '$' + max24.toLocaleString('en-US', { maximumFractionDigits: 1 });
       document.getElementById('lowTxt').textContent = '$' + min24.toLocaleString('en-US', { maximumFractionDigits: 1 });
@@ -604,8 +665,8 @@
       ]);
       updateStats(); scheduleDraw(); renderRecentCloses();
 
-      scanStep.textContent = 'Evaluando EMA 9/21/50, RSI, MACD y memoria...';
-      await sleep(320);
+      scanStep.textContent = 'Calculando filtro anti-rebote y cierre de vela...';
+      await sleep(300);
 
       const cur = results[tf] || scoreBars(candles, tf);
       const weights = document.getElementById('strategySel').value === 'Scalp 5m / Flujo'
@@ -624,19 +685,27 @@
       weighted *= adaptMult;
 
       const aligned = frames.filter(f => results[f] && results[f].dir === (weighted >= 0 ? 'UP' : 'DOWN')).length;
+      const rawUp = weighted >= 0;
+      const rawDir = rawUp ? 'SUBIR' : 'BAJAR';
+      const bounce = calcBounceRisk(candles, rawDir, cur.rsi, cur.vwap);
+
       const upProb = Math.max(15, Math.min(88, Math.round(50 + weighted * 1.45)));
       const downProb = 100 - upProb;
-      const isNeutral = aligned < 2 && Math.abs(weighted) < 12;
-      const isUp = upProb >= downProb;
-      const dir = isNeutral ? 'ESPERAR' : (isUp ? 'SUBIR' : 'BAJAR');
-      const conf = isNeutral ? 50 : Math.max(upProb, downProb);
-      const confluence = Math.min(98, Math.max(35, Math.round(aligned * 26 + Math.min(20, Math.abs(weighted)))));
+      const isNeutral = (aligned < 2 && Math.abs(weighted) < 12) || (bounce.penalty >= 22 && cur.rvol < 1.1);
+      const dir = isNeutral ? 'ESPERAR' : rawDir;
+      const isUp = dir === 'SUBIR';
+      const conf = isNeutral ? 50 : Math.max(48, Math.min(92, Math.max(upProb, downProb) - bounce.penalty));
+      const confluence = Math.min(98, Math.max(35, Math.round(aligned * 26 + Math.min(20, Math.abs(weighted)) - bounce.penalty * 0.5)));
 
       const entry = lastPrice;
       const atr = Math.max(lastPrice * 0.0018, cur.atr || 60);
-      const target = isUp ? entry + atr * 1.2 : entry - atr * 1.2;
-      const stop = isUp ? entry - atr * 0.85 : entry + atr * 0.85;
+      const target = isUp ? entry + atr * 1.05 : entry - atr * 1.05;
+      const stop = isUp ? entry - atr * 1.15 : entry + atr * 1.15;
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
+
+      const s = tfSeconds[tf] || 900;
+      const candleCloseAt = (Math.floor(Date.now() / 1000 / s) + 1) * s * 1000;
+      activeTrade = dir === 'ESPERAR' ? null : { dir, entry, target, stop, candleCloseAt };
 
       const card = document.getElementById('signalCard');
       card.className = isNeutral
@@ -651,9 +720,10 @@
       const dirEl = document.getElementById('dirTxt');
       dirEl.textContent = dir;
       dirEl.className = 'text-3xl font-extrabold tracking-tight ' + (isNeutral ? 'text-amber-300' : isUp ? 'text-emerald-400' : 'text-rose-400');
+      document.getElementById('bounceRiskTxt').textContent = bounce.label;
       document.getElementById('thesisTxt').textContent = isNeutral
-        ? `Señales divididas (${aligned}/3 MTF). Mejor esperar cierre limpio.`
-        : `Confluencia ${aligned}/3 hacia ${dir} · RVOL ${cur.rvol.toFixed(2)}x · MACD ${cur.hist >= 0 ? '+' : ''}${cur.hist.toFixed(1)}.`;
+        ? `Filtro anti-rebote activo (${bounce.label}) o MTF dividido (${aligned}/3). Evita cerrar en contra por latigazo final.`
+        : `Tesis ${dir} fijada en ${fmt(entry)} (${aligned}/3 MTF · RVOL ${cur.rvol.toFixed(2)}x). Stop ampliado para absorber mechas antes del cierre.`;
 
       document.getElementById('entryTxt').textContent = fmt(entry);
       document.getElementById('targetOpTxt').textContent = fmt(target);
@@ -670,9 +740,9 @@
       }).join('');
 
       document.getElementById('reasonsList').innerHTML = [
-        `Perfil: <strong>${document.getElementById('strategySel').value}</strong> en <strong>${market} ${tf}</strong>.`,
-        `VWAP: <strong>${fmt(cur.vwap)}</strong> · RSI(14): <strong>${cur.rsi.toFixed(1)}</strong> · Ajuste memoria: <strong>${adaptMult.toFixed(2)}x</strong>.`,
-        `Invalidación: cierre ${tf} ${isUp ? 'bajo ' + fmt(stop) : 'sobre ' + fmt(stop)}.`
+        `Perfil: <strong>${document.getElementById('strategySel').value}</strong> · Rebote: <strong>${bounce.label}</strong>.`,
+        `VWAP: <strong>${fmt(cur.vwap)}</strong> · RSI(14): <strong>${cur.rsi.toFixed(1)}</strong> · Memoria: <strong>${adaptMult.toFixed(2)}x</strong>.`,
+        `Protección de cierre: si el precio recupera la zona de invalidación en los últimos segundos, el monitor marca <strong>RIESGO REBOTE</strong>.`
       ].map(x => `<li>${x}</li>`).join('');
 
       document.getElementById('upProb').textContent = upProb + '%';
@@ -684,11 +754,12 @@
         ['5m Flujo', results['5m']?.dir || '--', results['5m']?.dir === 'UP'],
         ['15m Estructura', results['15m']?.dir || '--', results['15m']?.dir === 'UP'],
         ['1h Tendencia', results['1h']?.dir || '--', results['1h']?.dir === 'UP'],
-        ['RVOL', `${cur.rvol.toFixed(2)}x`, cur.rvol >= 1]
-      ].map(([k, v, ok]) => `<div class="bg-[#090b0f] border border-[#191e29] rounded-xl p-2.5 flex justify-between"><span class="text-zinc-400">${k}</span><strong class="${ok ? 'text-emerald-400' : 'text-rose-400'}">${v}</strong></div>`).join('');
+        ['Rebote', bounce.label.split(' ')[0], bounce.penalty < 10]
+      ].map(([k, v, ok]) => `<div class="bg-[#090b0f] border border-[#191e29] rounded-xl p-2.5 flex justify-between"><span class="text-zinc-400">${k}</span><strong class="${ok ? 'text-emerald-400' : 'text-amber-300'}">${v}</strong></div>`).join('');
 
-      recordSignalForLearning(dir, tf, entry, target, stop);
+      recordSignalForLearning(dir, tf, entry, target, stop, candleCloseAt);
       renderLearningSummary();
+      updateLiveTradeMonitor();
 
       lastSignal = { dir, conf, confluence, entry: fmt(entry), target: fmt(target), stop: fmt(stop) };
       const list = JSON.parse(localStorage.getItem(histKey) || '[]');
@@ -746,6 +817,8 @@
     document.getElementById('btnClearHist').onclick = () => {
       localStorage.removeItem(histKey);
       localStorage.removeItem(LEARN_KEY);
+      activeTrade = null;
+      updateLiveTradeMonitor();
       renderHist();
       renderLearningSummary();
     };
@@ -772,6 +845,7 @@
       const age = lastTickAt ? Math.floor((Date.now() - lastTickAt) / 1000) : 0;
       document.getElementById('ageTxt').textContent = `tick: ${age}s`;
       if (age >= 6) { document.getElementById('livePill').textContent = `● ${market} · SYNC`; fetchMarket(); }
+      updateLiveTradeMonitor();
       if (lastPrice && (rem % 5 === 0)) evaluateLearning(lastPrice);
     }, 1000);
 
