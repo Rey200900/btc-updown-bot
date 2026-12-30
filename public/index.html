@@ -121,7 +121,7 @@
 
         <div id="dirTxt" class="text-3xl font-extrabold tracking-tight">LISTO</div>
         <div id="thesisTxt" class="text-sm text-zinc-200 leading-relaxed">
-          Elige ventana de espera (ej. <strong>Esperar 2m</strong>) y pulsa <strong>Ejecutar análisis</strong> para rastrear velas previas y confirmar el punto de entrada.
+          Elige ventana de espera (ej. <strong>Esperar 3m</strong>) y pulsa <strong>Ejecutar análisis</strong> para rectificar segundo a segundo en silencio.
         </div>
 
         <div class="grid grid-cols-3 gap-2 pt-1">
@@ -227,8 +227,8 @@
       <select id="waitSel" class="bg-[#141821] border border-[#272f40] rounded-xl px-2.5 py-3 text-xs text-amber-300 font-mono">
         <option value="0">Entrada ya</option>
         <option value="60">Esperar 1m</option>
-        <option value="120" selected>Esperar 2m</option>
-        <option value="180">Esperar 3m</option>
+        <option value="120">Esperar 2m</option>
+        <option value="180" selected>Esperar 3m</option>
       </select>
       <button id="btnAnalyze" class="flex-1 bg-white text-black font-semibold rounded-xl py-3 text-sm active:scale-[0.99]">
         Ejecutar análisis
@@ -258,9 +258,10 @@
     let market = 'PERP', tf = '15m', candles = [], lastPrice = 0, stats24 = null;
     let activeTrade = null, pendingSetup = null, lastSignal = null, selectedIdx = null;
     let wsKline = null, wsTick = null, lastTickAt = 0, isAnalyzing = false, rafPending = false;
+    const tickBuffer = []; // Ayudante invisible: historial de ticks (~30s)
     const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v8';
+    const histKey = 'btc_updown_hist_pro_v9';
     const LEARN_KEY = 'btc_bot_learning_v2';
 
     const lowSpec = () => Boolean(navigator.deviceMemory && navigator.deviceMemory <= 4) || Boolean(navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
@@ -302,6 +303,58 @@
       return vol ? pv / vol : lastPrice;
     }
 
+    // 4 ayudantes invisibles que rectifican segundo a segundo sin saturar la UI
+    function silentRectifier(dir) {
+      const now = Date.now();
+      const recent = tickBuffer.filter(t => now - t.ts <= 30000);
+      const isUp = dir === 'SUBIR';
+
+      // 1. Velocidad micro-momentum
+      let velScore = 0;
+      if (recent.length >= 2) {
+        const delta = recent.at(-1).p - recent[0].p;
+        const aligned = isUp ? delta >= 0 : delta <= 0;
+        velScore = aligned ? 1 : -1;
+      }
+
+      // 2. Absorción por mecha en vela viva
+      let wickScore = 0;
+      if (candles.length) {
+        const cur = candles.at(-1);
+        const body = Math.max(0.1, Math.abs(cur.c - cur.o));
+        const lowerWick = Math.max(0, Math.min(cur.o, cur.c) - cur.l);
+        const upperWick = Math.max(0, cur.h - Math.max(cur.o, cur.c));
+        if (isUp && upperWick > body * 1.6) wickScore = -1;
+        else if (!isUp && lowerWick > body * 1.6) wickScore = -1;
+        else wickScore = 1;
+      }
+
+      // 3. Consenso interno EMA9/VWAP/RSI
+      let voteScore = 0;
+      if (candles.length >= 15) {
+        const closes = candles.map(b => b.c);
+        const e9 = emaSeries(closes, 9).at(-1) || lastPrice;
+        const vwap = calcVWAP(candles);
+        const rsi = calcRSI(closes, 14);
+        const votes = [
+          isUp ? lastPrice >= e9 : lastPrice <= e9,
+          isUp ? lastPrice >= vwap : lastPrice <= vwap,
+          isUp ? rsi >= 48 : rsi <= 52
+        ].filter(Boolean).length;
+        voteScore = votes >= 2 ? 1 : -1;
+      }
+
+      // 4. Ventana de cierre
+      const s = tfSeconds[tf] || 900;
+      const rem = s - (Math.floor(now / 1000) % s);
+      const closeFragile = rem <= 25 && activeTrade && (
+        (isUp && lastPrice < activeTrade.entry) || (!isUp && lastPrice > activeTrade.entry)
+      );
+
+      const passes = [velScore > 0, wickScore > 0, voteScore > 0].filter(Boolean).length;
+      return { passes, closeFragile };
+    }
+
     function analyzePrevCandles(bars) {
       const prev = bars.slice(-6, -1);
       if (!prev.length) return { bias: 'NEUTRAL', streak: 0, avgRange: 60 };
@@ -318,15 +371,11 @@
 
     function calcBounceRisk(bars, dir, rsi, vwap) {
       if (!bars.length || dir === 'ESPERAR') return { label: 'N/A', penalty: 0 };
-      const lows = bars.slice(-16).map(b => b.l);
-      const highs = bars.slice(-16).map(b => b.h);
-      const minRec = Math.min(...lows);
-      const maxRec = Math.max(...highs);
-      const cur = bars.at(-1);
+      const lows = bars.slice(-16).map(b => b.l), highs = bars.slice(-16).map(b => b.h);
+      const minRec = Math.min(...lows), maxRec = Math.max(...highs), cur = bars.at(-1);
       const lowerWick = Math.max(0, Math.min(cur.o, cur.c) - cur.l);
       const upperWick = Math.max(0, cur.h - Math.max(cur.o, cur.c));
       const body = Math.max(0.1, Math.abs(cur.c - cur.o));
-
       let risk = 0;
       if (dir === 'BAJAR') {
         if (((lastPrice - minRec) / Math.max(1, minRec)) * 100 < 0.25) risk += 35;
@@ -344,8 +393,7 @@
     }
 
     function activateTrade(setup, entryPrice) {
-      const atr = setup.atr;
-      const isUp = setup.dir === 'SUBIR';
+      const atr = setup.atr, isUp = setup.dir === 'SUBIR';
       const target = isUp ? entryPrice + atr * 1.05 : entryPrice - atr * 1.05;
       const stop = isUp ? entryPrice - atr * 1.15 : entryPrice + atr * 1.15;
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
@@ -363,54 +411,55 @@
       const remSec = Math.max(0, Math.ceil((pendingSetup.waitUntil - Date.now()) / 1000));
       const isUp = pendingSetup.dir === 'SUBIR';
       const reachedZone = isUp ? lastPrice <= pendingSetup.triggerPrice : lastPrice >= pendingSetup.triggerPrice;
+      const rect = silentRectifier(pendingSetup.dir);
       const badge = document.getElementById('liveTradeState');
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
 
-      if (reachedZone || remSec === 0) {
+      // Si los ayudantes detectan giro fuerte en contra, extiende el gatillo 15s (hasta 2 veces)
+      if (reachedZone && rect.passes < 1 && pendingSetup.extensions < 2 && remSec > 10) {
+        pendingSetup.extensions += 1;
+        pendingSetup.waitUntil += 15000;
+        badge.textContent = `FILTRO ${remSec + 15}s`;
+        badge.className = 'px-2 py-0.5 rounded font-mono bg-amber-500/20 text-amber-300';
+        return;
+      }
+
+      if ((reachedZone && rect.passes >= 1) || remSec === 0) {
         const setup = pendingSetup;
         pendingSetup = null;
         activateTrade(setup, lastPrice);
         document.getElementById('thesisTxt').textContent = reachedZone
-          ? `Gatillo confirmado en ${fmt(lastPrice)} (mejor punto que ${fmt(setup.initialPrice)}). Tesis ${setup.dir} activa.`
+          ? `Gatillo confirmado en ${fmt(lastPrice)} (mejor que ${fmt(setup.initialPrice)}). Tesis ${setup.dir} activa.`
           : `Espera finalizada (${setup.waitSec}s). Tesis ${setup.dir} fijada en ${fmt(lastPrice)}.`;
         return;
       }
       badge.textContent = `ESPERA ${remSec}s`;
       badge.className = 'px-2 py-0.5 rounded font-mono bg-amber-500/20 text-amber-300';
       document.getElementById('thesisTxt').textContent =
-        `Rastreando vela: espera ${remSec}s o retroceso hacia ${fmt(pendingSetup.triggerPrice)} para mejorar entrada (actual ${fmt(lastPrice)}).`;
+        `Rastreando vela: espera ${remSec}s o retroceso a ${fmt(pendingSetup.triggerPrice)} (actual ${fmt(lastPrice)}).`;
     }
 
     function updateLiveTradeMonitor() {
       updatePendingSetup();
       const badge = document.getElementById('liveTradeState');
       const pnlEl = document.getElementById('livePnlTxt');
-      if (pendingSetup) {
-        pnlEl.textContent = 'GATILLO';
-        pnlEl.className = 'text-amber-300';
-        return;
-      }
+      if (pendingSetup) { pnlEl.textContent = 'GATILLO'; pnlEl.className = 'text-amber-300'; return; }
       if (!activeTrade || !lastPrice) {
-        badge.textContent = 'SIN SEÑAL';
-        badge.className = 'px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono';
-        pnlEl.textContent = '--';
-        pnlEl.className = 'text-zinc-300';
-        return;
+        badge.textContent = 'SIN SEÑAL'; badge.className = 'px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono';
+        pnlEl.textContent = '--'; pnlEl.className = 'text-zinc-300'; return;
       }
       const isUp = activeTrade.dir === 'SUBIR';
-      const pnlPct = isUp
-        ? ((lastPrice - activeTrade.entry) / activeTrade.entry) * 100
-        : ((activeTrade.entry - lastPrice) / activeTrade.entry) * 100;
-
+      const pnlPct = isUp ? ((lastPrice - activeTrade.entry) / activeTrade.entry) * 100 : ((activeTrade.entry - lastPrice) / activeTrade.entry) * 100;
       const hitTarget = isUp ? lastPrice >= activeTrade.target : lastPrice <= activeTrade.target;
       const hitStop = isUp ? lastPrice <= activeTrade.stop : lastPrice >= activeTrade.stop;
       const expired = Date.now() >= activeTrade.candleCloseAt;
+      const rect = silentRectifier(activeTrade.dir);
 
       let state = 'ACTIVA', cls = 'bg-sky-500/20 text-sky-300';
       if (hitTarget) { state = 'OBJ. TOCADO'; cls = 'bg-emerald-500/20 text-emerald-300'; }
       else if (hitStop) { state = 'STOP TOCADO'; cls = 'bg-rose-500/20 text-rose-300'; }
       else if (expired) { state = pnlPct >= 0 ? 'CIERRE +OK' : 'CIERRE -REBOTE'; cls = pnlPct >= 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'; }
-      else if (pnlPct < -0.18) { state = 'RIESGO REBOTE'; cls = 'bg-amber-500/20 text-amber-300'; }
+      else if (rect.closeFragile || pnlPct < -0.18) { state = 'RIESGO REBOTE'; cls = 'bg-amber-500/20 text-amber-300'; }
 
       badge.textContent = state;
       badge.className = `px-2 py-0.5 rounded font-mono ${cls}`;
@@ -427,8 +476,7 @@
 
     function evaluateLearning(currentPrice) {
       if (!currentPrice) return getLearningStats();
-      const now = Date.now();
-      const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
+      const now = Date.now(), db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
       let changed = false;
       for (const item of db) {
         if (item.status !== 'OPEN') continue;
@@ -438,8 +486,7 @@
         else if (hitStop) { item.status = 'LOSS'; changed = true; }
         else if (now >= item.expiresAt) {
           const ok = item.dir === 'SUBIR' ? currentPrice > item.entry : currentPrice < item.entry;
-          item.status = ok ? 'WIN_CLOSE' : 'LOSS_CLOSE';
-          changed = true;
+          item.status = ok ? 'WIN_CLOSE' : 'LOSS_CLOSE'; changed = true;
         }
       }
       if (changed) localStorage.setItem(LEARN_KEY, JSON.stringify(db));
@@ -455,18 +502,15 @@
 
     function renderLearningSummary() {
       const st = evaluateLearning(lastPrice);
-      const el = document.getElementById('learnSummary');
-      el.textContent = st.total
+      document.getElementById('learnSummary').textContent = st.total
         ? `Memoria de aciertos: ${st.wins}/${st.total} (${st.wr}% win-rate · peso adaptativo activo)`
         : 'Memoria de aciertos: sin cierres evaluados aún.';
     }
 
     function scoreBars(bars, frame) {
       const closes = bars.map(b => b.c);
-      const e20 = emaSeries(closes, 20).at(-1) || lastPrice;
-      const e50 = emaSeries(closes, 50).at(-1) || lastPrice;
-      const e12 = emaSeries(closes, 12);
-      const e26 = emaSeries(closes, 26);
+      const e20 = emaSeries(closes, 20).at(-1) || lastPrice, e50 = emaSeries(closes, 50).at(-1) || lastPrice;
+      const e12 = emaSeries(closes, 12), e26 = emaSeries(closes, 26);
       const macdLine = e12.map((v, i) => v - e26[i]);
       const hist = macdLine.at(-1) - (emaSeries(macdLine, 9).at(-1) || 0);
       const rsi = calcRSI(closes, 14);
@@ -474,8 +518,7 @@
       const avgVol = vols.slice(-20).reduce((a, b) => a + b, 0) / Math.max(1, vols.slice(-20).length);
       const rvol = (vols.at(-1) || 1) / Math.max(1, avgVol);
       const atr = bars.slice(-14).reduce((a, b) => a + (b.h - b.l), 0) / Math.max(1, Math.min(14, bars.length));
-      const vwap = calcVWAP(bars);
-      const last = bars.at(-1) || { o:lastPrice, c:lastPrice };
+      const vwap = calcVWAP(bars), last = bars.at(-1) || { o:lastPrice, c:lastPrice };
       let pts = 0;
       if (frame === '5m') pts += (last.c >= vwap ? 12 : -12) + (rvol > 1.2 ? (last.c >= last.o ? 12 : -12) : 0) + (rsi > 55 ? 8 : rsi < 45 ? -8 : 0);
       else if (frame === '1h') pts += (e20 >= e50 ? 18 : -18) + (hist >= 0 ? 12 : -12) + (last.c >= e50 ? 10 : -10);
@@ -483,21 +526,17 @@
       return { dir: pts >= 8 ? 'UP' : pts <= -8 ? 'DOWN' : 'NEUTRAL', pts, rsi, hist, e20, e50, rvol, atr, vwap };
     }
 
-    function closeWS() {
-      [wsKline, wsTick].forEach(s => { if (s) { try { s.close(); } catch {} } });
-      wsKline = null; wsTick = null;
-    }
+    function closeWS() { [wsKline, wsTick].forEach(s => { if (s) { try { s.close(); } catch {} } }); wsKline = null; wsTick = null; }
 
     function applyTickPrice(price, ts) {
       if (!price || !isFinite(price)) return;
-      lastPrice = price;
-      lastTickAt = Date.now();
+      lastPrice = price; lastTickAt = Date.now();
+      tickBuffer.push({ p: price, ts: lastTickAt });
+      if (tickBuffer.length > 240) tickBuffer.shift();
       if (ts) document.getElementById('latencyTxt').textContent = Math.max(1, Math.min(9999, Date.now() - ts)) + ' ms';
       if (candles.length) {
         const cur = candles.at(-1);
-        cur.c = price;
-        if (price > cur.h) cur.h = price;
-        if (price < cur.l) cur.l = price;
+        cur.c = price; if (price > cur.h) cur.h = price; if (price < cur.l) cur.l = price;
       }
       updateStats(); updateLiveTradeMonitor(); scheduleDraw();
     }
@@ -509,9 +548,7 @@
         wsKline = new WebSocket(`${baseWs}/btcusdt@kline_${tf}`);
         wsKline.onopen = () => { document.getElementById('livePill').textContent = `● ${market} · LIVE`; };
         wsKline.onmessage = (ev) => {
-          const msg = JSON.parse(ev.data);
-          if (!msg.k) return;
-          const k = msg.k;
+          const msg = JSON.parse(ev.data); if (!msg.k) return; const k = msg.k;
           const bar = { t: Math.floor(k.t/1000), o:+k.o, h:+k.h, l:+k.l, c:+k.c, v:+k.v };
           if (candles.length && candles.at(-1).t === bar.t) candles[candles.length - 1] = bar;
           else if (!candles.length || bar.t > candles.at(-1).t) { candles.push(bar); if (candles.length > 90) candles.shift(); }
@@ -526,8 +563,7 @@
     async function fetch24hTicker() {
       const url = market === 'PERP' ? 'https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=BTCUSDT' : 'https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT';
       try {
-        const r = await fetch(url, { cache: 'no-store' });
-        if (!r.ok) return;
+        const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) return;
         const d = await r.json();
         stats24 = { high: +d.highPrice, low: +d.lowPrice, chg: +d.priceChangePercent, last: +d.lastPrice };
         if (stats24.last) lastPrice = stats24.last;
@@ -539,8 +575,7 @@
       const url = market === 'PERP'
         ? `https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=${frame}&limit=90`
         : `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${frame}&limit=90`;
-      const r = await fetch(url, { cache: 'no-store' });
-      if (!r.ok) throw new Error('net');
+      const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error('net');
       const d = await r.json();
       return d.map(k => ({ t: Math.floor(k[0]/1000), o:+k[1], h:+k[2], l:+k[3], c:+k[4], v:+k[5] }));
     }
@@ -558,11 +593,9 @@
 
     function updateStats() {
       if (!candles.length) return;
-      const max24 = stats24?.high || Math.max(...candles.map(x => x.h));
-      const min24 = stats24?.low || Math.min(...candles.map(x => x.l));
+      const max24 = stats24?.high || Math.max(...candles.map(x => x.h)), min24 = stats24?.low || Math.min(...candles.map(x => x.l));
       const pct = stats24?.chg ?? (((lastPrice - candles[0].o) / candles[0].o) * 100);
-      const vwap = calcVWAP(candles);
-      const openC = candles.at(-1)?.o || lastPrice;
+      const vwap = calcVWAP(candles), openC = candles.at(-1)?.o || lastPrice;
       document.getElementById('priceTxt').textContent = '$' + lastPrice.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
       const chg = document.getElementById('chgTxt');
       chg.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}% 24h`;
@@ -583,11 +616,8 @@
     }
 
     function showCandleInfo(idx) {
-      const slice = candles.slice(-visibleLimit());
-      const k = slice[idx];
-      if (!k) return;
-      selectedIdx = idx;
-      const box = document.getElementById('candleInfo'); box.classList.remove('hidden');
+      const slice = candles.slice(-visibleLimit()), k = slice[idx]; if (!k) return;
+      selectedIdx = idx; const box = document.getElementById('candleInfo'); box.classList.remove('hidden');
       const pct = (((k.c - k.o) / k.o) * 100).toFixed(2);
       const t = new Date(k.t * 1000).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
       const clr = k.c >= k.o ? 'text-emerald-400' : 'text-rose-400';
@@ -597,14 +627,11 @@
     }
 
     function drawCandles() {
-      const canvas = document.getElementById('candlesCanvas');
-      const dpr = perfCapDpr();
-      const rect = canvas.getBoundingClientRect();
+      const canvas = document.getElementById('candlesCanvas'), dpr = perfCapDpr(), rect = canvas.getBoundingClientRect();
       canvas.width = Math.round(rect.width * dpr); canvas.height = Math.round(rect.height * dpr);
       const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, rect.width, rect.height);
       if (!candles.length) return;
-      const viewBars = candles.slice(-visibleLimit());
-      const closes = viewBars.map(c => c.c);
+      const viewBars = candles.slice(-visibleLimit()), closes = viewBars.map(c => c.c);
       const e9 = emaSeries(closes, 9), e21 = emaSeries(closes, 21), e50 = emaSeries(closes, 50);
       document.getElementById('ema9Leg').textContent = (e9.at(-1) || 0).toFixed(1);
       document.getElementById('ema21Leg').textContent = (e21.at(-1) || 0).toFixed(1);
@@ -647,8 +674,7 @@
     }
 
     function renderRecentCloses() {
-      const el = document.getElementById('recentClosesList');
-      if (!candles.length) return;
+      const el = document.getElementById('recentClosesList'); if (!candles.length) return;
       const viewBars = candles.slice(-visibleLimit()), last10 = viewBars.slice(-10).reverse();
       const ups = last10.filter(k => k.c >= k.o).length;
       document.getElementById('udStreakTxt').textContent = `${ups} verdes · ${10 - ups} rojas`;
@@ -666,12 +692,9 @@
     const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     async function runAnalysis() {
-      if (isAnalyzing) return;
-      isAnalyzing = true;
+      if (isAnalyzing) return; isAnalyzing = true;
       const scanBox = document.getElementById('scanBox'), scanStep = document.getElementById('scanStepTxt');
-      scanBox.classList.remove('hidden');
-
-      scanStep.textContent = 'Rastreando velas previas y 5m/15m/1h...';
+      scanBox.classList.remove('hidden'); scanStep.textContent = 'Rastreando velas previas y 5m/15m/1h...';
       const frames = ['5m', '15m', '1h'], results = {};
       await Promise.all([
         fetch24hTicker(),
@@ -682,12 +705,10 @@
         })
       ]);
       updateStats(); scheduleDraw(); renderRecentCloses();
-
-      scanStep.textContent = 'Calculando gatillo de espera y filtro anti-rebote...';
+      scanStep.textContent = 'Activando verificadores silenciosos y gatillo...';
       await sleep(300);
 
-      const cur = results[tf] || scoreBars(candles, tf);
-      const prevInfo = analyzePrevCandles(candles);
+      const cur = results[tf] || scoreBars(candles, tf), prevInfo = analyzePrevCandles(candles);
       const weights = document.getElementById('strategySel').value === 'Scalp 5m / Flujo'
         ? { '5m':0.55, '15m':0.3, '1h':0.15 }
         : document.getElementById('strategySel').value === 'Swing 1h / Estructura'
@@ -696,34 +717,30 @@
 
       const learn = evaluateLearning(lastPrice);
       const adaptMult = (learn.total >= 5 && learn.wr !== null) ? Math.max(0.85, Math.min(1.15, 0.9 + (learn.wr / 100) * 0.25)) : 1;
-
-      let weighted = 0;
-      frames.forEach(f => { if (results[f]) weighted += results[f].pts * weights[f]; });
+      let weighted = 0; frames.forEach(f => { if (results[f]) weighted += results[f].pts * weights[f]; });
       weighted *= adaptMult;
 
       const aligned = frames.filter(f => results[f] && results[f].dir === (weighted >= 0 ? 'UP' : 'DOWN')).length;
       const rawUp = weighted >= 0, rawDir = rawUp ? 'SUBIR' : 'BAJAR';
       const bounce = calcBounceRisk(candles, rawDir, cur.rsi, cur.vwap);
+      const rect = silentRectifier(rawDir);
 
-      const upProb = Math.max(15, Math.min(88, Math.round(50 + weighted * 1.45)));
-      const downProb = 100 - upProb;
-      const isNeutral = (aligned < 2 && Math.abs(weighted) < 12) || (bounce.penalty >= 22 && cur.rvol < 1.1);
+      const upProb = Math.max(15, Math.min(88, Math.round(50 + weighted * 1.45))), downProb = 100 - upProb;
+      const isNeutral = (aligned < 2 && Math.abs(weighted) < 12) || (bounce.penalty >= 22 && cur.rvol < 1.1) || rect.passes === 0;
       const dir = isNeutral ? 'ESPERAR' : rawDir, isUp = dir === 'SUBIR';
       const conf = isNeutral ? 50 : Math.max(48, Math.min(92, Math.max(upProb, downProb) - bounce.penalty));
       const confluence = Math.min(98, Math.max(35, Math.round(aligned * 26 + Math.min(20, Math.abs(weighted)) - bounce.penalty * 0.5)));
 
       const atr = Math.max(lastPrice * 0.0018, cur.atr || 60);
       const waitSec = Number(document.getElementById('waitSel').value || 0);
-      const s = tfSeconds[tf] || 900;
-      const candleCloseAt = (Math.floor(Date.now() / 1000 / s) + 1) * s * 1000;
+      const s = tfSeconds[tf] || 900, candleCloseAt = (Math.floor(Date.now() / 1000 / s) + 1) * s * 1000;
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
 
       const card = document.getElementById('signalCard');
       card.className = isNeutral
         ? 'rounded-2xl p-4 border border-amber-500/40 bg-gradient-to-b from-amber-950/45 to-[#0e1015] space-y-3'
-        : isUp
-          ? 'rounded-2xl p-4 border border-emerald-500/40 bg-gradient-to-b from-emerald-950/65 to-[#0e1015] space-y-3'
-          : 'rounded-2xl p-4 border border-rose-500/40 bg-gradient-to-b from-rose-950/70 to-[#0e1015] space-y-3';
+        : isUp ? 'rounded-2xl p-4 border border-emerald-500/40 bg-gradient-to-b from-emerald-950/65 to-[#0e1015] space-y-3'
+               : 'rounded-2xl p-4 border border-rose-500/40 bg-gradient-to-b from-rose-950/70 to-[#0e1015] space-y-3';
 
       document.getElementById('confluencePill').textContent = `Confluencia ${confluence}/100`;
       document.getElementById('regimePill').textContent = `ALINEACIÓN ${aligned}/3 MTF`;
@@ -735,7 +752,7 @@
 
       if (!isNeutral && waitSec > 0) {
         const triggerPrice = isUp ? lastPrice - atr * 0.35 : lastPrice + atr * 0.35;
-        pendingSetup = { dir, tf, atr, conf, confluence, initialPrice: lastPrice, triggerPrice, waitSec, waitUntil: Date.now() + waitSec * 1000, candleCloseAt };
+        pendingSetup = { dir, tf, atr, conf, confluence, initialPrice: lastPrice, triggerPrice, waitSec, waitUntil: Date.now() + waitSec * 1000, candleCloseAt, extensions: 0 };
         activeTrade = null;
         document.getElementById('entryTxt').textContent = fmt(triggerPrice);
         document.getElementById('targetOpTxt').textContent = fmt(isUp ? triggerPrice + atr * 1.05 : triggerPrice - atr * 1.05);
@@ -747,9 +764,9 @@
       }
 
       document.getElementById('thesisTxt').textContent = isNeutral
-        ? `Filtro anti-rebote activo (${bounce.label}) o MTF dividido (${aligned}/3). Mejor esperar.`
+        ? `Verificadores en cautela (${bounce.label}) o MTF dividido (${aligned}/3). Mejor esperar.`
         : waitSec > 0
-          ? `Rastreando vela: espera ${waitSec}s o retroceso a ${fmt(pendingSetup.triggerPrice)} para confirmar entrada.`
+          ? `Rastreando vela: espera ${waitSec}s o retroceso a ${fmt(pendingSetup.triggerPrice)} con rectificación activa.`
           : `Tesis ${dir} fijada en ${fmt(lastPrice)} (${aligned}/3 MTF · RVOL ${cur.rvol.toFixed(2)}x).`;
 
       document.getElementById('rsiVal').textContent = cur.rsi.toFixed(1);
@@ -758,22 +775,19 @@
       document.getElementById('rvolVal').textContent = `${cur.rvol.toFixed(2)}x / $${Math.round(atr)}`;
 
       document.getElementById('mtfStrip').innerHTML = frames.map(f => {
-        const r = results[f];
-        const c = r?.dir === 'UP' ? 'text-emerald-400 border-emerald-500/30' : r?.dir === 'DOWN' ? 'text-rose-400 border-rose-500/30' : 'text-amber-300 border-amber-500/30';
+        const r = results[f], c = r?.dir === 'UP' ? 'text-emerald-400 border-emerald-500/30' : r?.dir === 'DOWN' ? 'text-rose-400 border-rose-500/30' : 'text-amber-300 border-amber-500/30';
         return `<div class="rounded-lg bg-[#090b0f] border ${c} px-2 py-1.5 text-center font-mono">${f}: <strong>${r?.dir || '--'}</strong></div>`;
       }).join('');
 
       document.getElementById('reasonsList').innerHTML = [
         `Velas previas (5): racha de <strong>${prevInfo.streak}</strong> · rango medio <strong>$${Math.round(prevInfo.avgRange)}</strong>.`,
         `VWAP: <strong>${fmt(cur.vwap)}</strong> · Rebote: <strong>${bounce.label}</strong> · Memoria: <strong>${adaptMult.toFixed(2)}x</strong>.`,
-        `Espera configurada: <strong>${waitSec ? waitSec + 's de confirmación' : 'inmediata'}</strong>.`
+        `Espera configurada: <strong>${waitSec ? waitSec + 's con rectificación silenciosa' : 'inmediata'}</strong>.`
       ].map(x => `<li>${x}</li>`).join('');
 
-      document.getElementById('upProb').textContent = upProb + '%';
-      document.getElementById('downProb').textContent = downProb + '%';
+      document.getElementById('upProb').textContent = upProb + '%'; document.getElementById('downProb').textContent = downProb + '%';
       document.getElementById('udRatioTxt').textContent = `${upProb}% UP · ${downProb}% DOWN`;
-      document.getElementById('udUpBar').style.width = upProb + '%';
-      document.getElementById('udDownBar').style.width = downProb + '%';
+      document.getElementById('udUpBar').style.width = upProb + '%'; document.getElementById('udDownBar').style.width = downProb + '%';
       document.getElementById('udEngines').innerHTML = [
         ['5m Flujo', results['5m']?.dir || '--', results['5m']?.dir === 'UP'],
         ['15m Estructura', results['15m']?.dir || '--', results['15m']?.dir === 'UP'],
@@ -785,14 +799,11 @@
       const list = JSON.parse(localStorage.getItem(histKey) || '[]');
       list.unshift({ dir, tf, market, prob: conf, confluence, price: fmt(lastPrice), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
       localStorage.setItem(histKey, JSON.stringify(list.slice(0, 25)));
-      renderHist();
-      scanBox.classList.add('hidden');
-      isAnalyzing = false;
+      renderHist(); scanBox.classList.add('hidden'); isAnalyzing = false;
     }
 
     function renderHist() {
-      const list = JSON.parse(localStorage.getItem(histKey) || '[]');
-      const el = document.getElementById('histList');
+      const list = JSON.parse(localStorage.getItem(histKey) || '[]'), el = document.getElementById('histList');
       if (!list.length) { el.textContent = 'Sin análisis guardados todavía.'; return; }
       el.innerHTML = list.map(item => `
         <div class="flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2">
@@ -804,10 +815,8 @@
 
     const canvasEl = document.getElementById('candlesCanvas');
     const onPickCandle = (ev) => {
-      const viewBars = candles.slice(-visibleLimit());
-      if (!viewBars.length) return;
-      const rect = canvasEl.getBoundingClientRect();
-      const x = (ev.touches ? ev.touches[0].clientX : ev.clientX) - rect.left;
+      const viewBars = candles.slice(-visibleLimit()); if (!viewBars.length) return;
+      const rect = canvasEl.getBoundingClientRect(), x = (ev.touches ? ev.touches[0].clientX : ev.clientX) - rect.left;
       showCandleInfo(Math.max(0, Math.min(viewBars.length - 1, Math.floor(((x - 6) / (rect.width - 68)) * viewBars.length))));
     };
     canvasEl.addEventListener('click', onPickCandle);
@@ -817,18 +826,15 @@
     document.querySelectorAll('.mkt-btn').forEach(b => b.onclick = () => {
       market = b.dataset.market;
       document.querySelectorAll('.mkt-btn').forEach(x => x.className = 'mkt-btn px-2 py-1 rounded-md text-zinc-400');
-      b.className = 'mkt-btn px-2 py-1 rounded-md bg-amber-400 text-black font-semibold';
-      fetchMarket();
+      b.className = 'mkt-btn px-2 py-1 rounded-md bg-amber-400 text-black font-semibold'; fetchMarket();
     });
     document.querySelectorAll('.tf-btn').forEach(b => b.onclick = () => {
       tf = b.dataset.tf; selectedIdx = null; document.getElementById('candleInfo').classList.add('hidden');
       document.querySelectorAll('.tf-btn').forEach(x => x.className = 'tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300');
-      b.className = 'tf-btn py-1.5 rounded-lg bg-white text-black font-semibold';
-      fetchMarket();
+      b.className = 'tf-btn py-1.5 rounded-lg bg-white text-black font-semibold'; fetchMarket();
     });
     document.querySelectorAll('.tab-btn').forEach(b => b.onclick = () => {
-      document.querySelectorAll('.tab-btn').forEach(x => x.classList.remove('tab-active'));
-      b.classList.add('tab-active');
+      document.querySelectorAll('.tab-btn').forEach(x => x.classList.remove('tab-active')); b.classList.add('tab-active');
       ['analisis', 'updown', 'historial'].forEach(t => document.getElementById('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
       if (b.dataset.tab === 'historial') renderLearningSummary();
     });
@@ -860,8 +866,7 @@
       if (lastPrice && (rem % 5 === 0)) evaluateLearning(lastPrice);
     }, 1000);
 
-    fetchMarket();
-    renderHist();
+    fetchMarket(); renderHist();
   </script>
 </body>
 </html>
