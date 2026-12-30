@@ -269,8 +269,8 @@
     const tickBuffer = [];
     const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v10';
-    const LEARN_KEY = 'btc_bot_learning_v3';
+    const histKey = 'btc_updown_hist_pro_v10_1';
+    const LEARN_KEY = 'btc_bot_learning_v3_1';
 
     const lowSpec = () => Boolean(navigator.deviceMemory && navigator.deviceMemory <= 4) || Boolean(navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
     const perfCapDpr = () => Math.min(window.devicePixelRatio || 1, lowSpec() ? 1.25 : 2);
@@ -381,12 +381,12 @@
       let risk = 0;
       if (dir === 'BAJAR') {
         if (((lastPrice - minRec) / Math.max(1, minRec)) * 100 < 0.25) risk += 35;
-        if (rsi < 34) risk += 25;
+        if (rsi <= 35) risk += 30;
         if (lowerWick > body * 1.4) risk += 25;
         if (lastPrice < vwap * 0.992) risk += 15;
       } else if (dir === 'SUBIR') {
         if (((maxRec - lastPrice) / Math.max(1, maxRec)) * 100 < 0.25) risk += 35;
-        if (rsi > 68) risk += 25;
+        if (rsi >= 65) risk += 30;
         if (upperWick > body * 1.4) risk += 25;
         if (lastPrice > vwap * 1.008) risk += 15;
       }
@@ -399,7 +399,7 @@
       const target = isUp ? entryPrice + atr * 1.05 : entryPrice - atr * 1.05;
       const stop = isUp ? entryPrice - atr * 1.15 : entryPrice + atr * 1.15;
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
-      activeTrade = { dir: setup.dir, entry: entryPrice, target, stop, candleCloseAt: setup.candleCloseAt };
+      activeTrade = { dir: setup.dir, entry: entryPrice, target, stop, candleCloseAt: setup.candleCloseAt, peakPnlPct: 0 };
       document.getElementById('entryTxt').textContent = fmt(entryPrice);
       document.getElementById('targetOpTxt').textContent = fmt(target);
       document.getElementById('stopTxt').textContent = fmt(stop);
@@ -451,6 +451,9 @@
       }
       const isUp = activeTrade.dir === 'SUBIR';
       const pnlPct = isUp ? ((lastPrice - activeTrade.entry) / activeTrade.entry) * 100 : ((activeTrade.entry - lastPrice) / activeTrade.entry) * 100;
+      activeTrade.peakPnlPct = Math.max(activeTrade.peakPnlPct ?? 0, pnlPct);
+      const gaveBackGain = activeTrade.peakPnlPct >= 0.12 && pnlPct < 0;
+
       const hitTarget = isUp ? lastPrice >= activeTrade.target : lastPrice <= activeTrade.target;
       const hitStop = isUp ? lastPrice <= activeTrade.stop : lastPrice >= activeTrade.stop;
       const expired = Date.now() >= activeTrade.candleCloseAt;
@@ -459,8 +462,12 @@
       let state = 'ACTIVA', cls = 'bg-sky-500/20 text-sky-300';
       if (hitTarget) { state = 'OBJ. TOCADO'; cls = 'bg-emerald-500/20 text-emerald-300'; }
       else if (hitStop) { state = 'STOP TOCADO'; cls = 'bg-rose-500/20 text-rose-300'; }
-      else if (expired) { state = pnlPct >= 0 ? 'CIERRE +OK' : 'CIERRE -REBOTE'; cls = pnlPct >= 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'; }
-      else if (rect.closeFragile || pnlPct < -0.18) { state = 'RIESGO REBOTE'; cls = 'bg-amber-500/20 text-amber-300'; }
+      else if (expired) {
+        state = pnlPct >= 0 ? 'CIERRE +OK' : (gaveBackGain ? 'CIERRE -DEVUELTO' : 'CIERRE -REBOTE');
+        cls = pnlPct >= 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300';
+      } else if (rect.closeFragile || pnlPct < -0.18 || gaveBackGain) {
+        state = 'RIESGO REBOTE'; cls = 'bg-amber-500/20 text-amber-300';
+      }
 
       badge.textContent = state;
       badge.className = `px-2 py-0.5 rounded font-mono ${cls}`;
