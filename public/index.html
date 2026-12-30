@@ -17,9 +17,10 @@
       -webkit-overflow-scrolling:touch;
     }
     .card {
-      background:#0e1015;
-      border:1px solid #1d222e;
+      background:linear-gradient(180deg,#10131a 0%,#0c0e13 100%);
+      border:1px solid #1e2432;
       border-radius:20px;
+      box-shadow:0 10px 30px rgba(0,0,0,0.35);
       contain:layout style;
       content-visibility:auto;
       contain-intrinsic-size:auto 160px;
@@ -30,15 +31,17 @@
     .scan-bar { width:55%; will-change:transform; animation:pulseBar 0.9s ease-in-out infinite; }
     #candlesCanvas { transform:translateZ(0); will-change:contents; }
     button, select, input { touch-action:manipulation; }
+    .tap-btn { transition:transform 90ms cubic-bezier(0.2,0.8,0.2,1), background-color 150ms ease, border-color 150ms ease; }
+    .tap-btn:active { transform:scale(0.965); }
   </style>
 </head>
 <body>
-  <header class="sticky-hdr sticky top-0 z-20 bg-[#06070a]/95 backdrop-blur border-b border-[#181c26] px-4 py-3 flex items-center justify-between">
+  <header class="sticky-hdr sticky top-0 z-20 bg-[#06070a]/92 backdrop-blur-md border-b border-[#181c26] px-4 py-3 flex items-center justify-between">
     <div class="flex items-center gap-2">
-      <span class="font-semibold text-sm">BTC Up/Down AI Pro</span>
+      <span class="font-semibold text-sm tracking-tight">BTC Up/Down AI Pro</span>
       <span id="tgBadge" class="text-[11px] px-2 py-0.5 rounded-full bg-[#151922] text-zinc-300">Modo navegador</span>
     </div>
-    <button id="btnAlert" class="text-xs px-3 py-1.5 rounded-lg bg-[#181d29] hover:bg-[#22293a] border border-[#2c3448] transition-colors duration-150">Alertar</button>
+    <button id="btnAlert" class="tap-btn text-xs px-3 py-1.5 rounded-lg bg-[#181d29] hover:bg-[#22293a] border border-[#2c3448]">Alertar</button>
   </header>
 
   <main class="max-w-xl mx-auto p-3 space-y-3">
@@ -48,8 +51,8 @@
           <span class="w-6 h-6 rounded-full bg-amber-400 text-black font-bold text-xs flex items-center justify-center">B</span>
           <span class="font-bold text-sm">BTC/USDT</span>
           <div class="inline-flex rounded-lg bg-[#090b0f] p-0.5 text-xs">
-            <button data-market="PERP" class="mkt-btn px-2 py-1 rounded-md bg-amber-400 text-black font-semibold">PERP</button>
-            <button data-market="SPOT" class="mkt-btn px-2 py-1 rounded-md text-zinc-400">SPOT</button>
+            <button data-market="PERP" class="tap-btn mkt-btn px-2 py-1 rounded-md bg-amber-400 text-black font-semibold">PERP</button>
+            <button data-market="SPOT" class="tap-btn mkt-btn px-2 py-1 rounded-md text-zinc-400">SPOT</button>
           </div>
           <span id="modeBadge" class="text-[11px] px-2 py-0.5 rounded-md bg-[#161a24] text-zinc-400">AI Pro</span>
         </div>
@@ -82,11 +85,11 @@
       </div>
 
       <div class="grid grid-cols-5 gap-1.5 text-xs">
-        <button data-tf="5m" class="tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300">5m</button>
-        <button data-tf="15m" class="tf-btn py-1.5 rounded-lg bg-white text-black font-semibold">15m</button>
-        <button data-tf="1h" class="tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300">1h</button>
-        <button data-tf="4h" class="tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300">4h</button>
-        <button data-tf="1d" class="tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300">1d</button>
+        <button data-tf="5m" class="tap-btn tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300">5m</button>
+        <button data-tf="15m" class="tap-btn tf-btn py-1.5 rounded-lg bg-white text-black font-semibold">15m</button>
+        <button data-tf="1h" class="tap-btn tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300">1h</button>
+        <button data-tf="4h" class="tap-btn tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300">4h</button>
+        <button data-tf="1d" class="tap-btn tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300">1d</button>
       </div>
     </section>
 
@@ -108,9 +111,9 @@
     </section>
 
     <nav class="grid grid-cols-3 text-sm border-b border-[#1c212d] text-zinc-400">
-      <button data-tab="analisis" class="tab-btn py-2.5 tab-active">Análisis</button>
-      <button data-tab="updown" class="tab-btn py-2.5">Up/Down</button>
-      <button data-tab="historial" class="tab-btn py-2.5">Historial</button>
+      <button data-tab="analisis" class="tap-btn tab-btn py-2.5 tab-active">Análisis</button>
+      <button data-tab="updown" class="tap-btn tab-btn py-2.5">Up/Down</button>
+      <button data-tab="historial" class="tap-btn tab-btn py-2.5">Historial</button>
     </nav>
 
     <section id="tab-analisis" class="space-y-3">
@@ -139,7 +142,7 @@
 
         <div id="dirTxt" class="text-3xl font-extrabold tracking-tight">LISTO</div>
         <div id="thesisTxt" class="text-sm text-zinc-200 leading-relaxed">
-          Elige ventana de espera (ej. <strong>Esperar 3m</strong>) y pulsa <strong>Ejecutar análisis</strong> para rectificar segundo a segundo en silencio.
+          Con <strong>Auto (IA)</strong> el bot deduce la espera según el tiempo restante de vela, volumen y riesgo de rebote.
         </div>
 
         <div class="grid grid-cols-3 gap-2 pt-1">
@@ -218,14 +221,14 @@
     <section id="tab-historial" class="card p-4 space-y-3 text-sm hidden">
       <div class="flex items-center justify-between">
         <span class="text-xs uppercase tracking-wider text-zinc-400">Historial &amp; Memoria</span>
-        <button id="btnClearHist" class="text-xs text-rose-400 hover:underline">Limpiar</button>
+        <button id="btnClearHist" class="tap-btn text-xs text-rose-400 hover:underline">Limpiar</button>
       </div>
       <div id="learnSummary" class="rounded-xl bg-[#090b0f] border border-[#1a1f2b] px-3 py-2 text-xs text-zinc-300 font-mono">
         Memoria de aciertos: sin cierres evaluados aún.
       </div>
       <div class="grid grid-cols-2 gap-2 text-xs font-mono">
         <div id="waitStatsCard" class="rounded-xl bg-[#090b0f] border border-[#1a1f2b] px-3 py-2 text-amber-300">
-          Espera 1m-3m: --
+          Espera / Auto: --
         </div>
         <div id="nowStatsCard" class="rounded-xl bg-[#090b0f] border border-[#1a1f2b] px-3 py-2 text-sky-300">
           Entrada ya: --
@@ -243,20 +246,21 @@
     </details>
   </main>
 
-  <div class="fixed bottom-0 inset-x-0 bg-[#06070a]/95 backdrop-blur border-t border-[#181c26] p-3 transform translate-z-0">
+  <div class="fixed bottom-0 inset-x-0 bg-[#06070a]/92 backdrop-blur-md border-t border-[#181c26] p-3 transform translate-z-0">
     <div class="max-w-xl mx-auto flex items-center gap-2">
       <select id="strategySel" class="bg-[#141821] border border-[#272f40] rounded-xl px-2.5 py-3 text-xs text-zinc-200">
         <option value="MTF Confluencia">MTF Confluencia</option>
         <option value="Scalp 5m / Flujo">Scalp 5m / Flujo</option>
         <option value="Swing 1h / Estructura">Swing 1h / Estructura</option>
       </select>
-      <select id="waitSel" class="bg-[#141821] border border-[#272f40] rounded-xl px-2.5 py-3 text-xs text-amber-300 font-mono">
+      <select id="waitSel" class="bg-[#141821] border border-[#272f40] rounded-xl px-2.5 py-3 text-xs text-emerald-300 font-mono">
+        <option value="auto" selected>Auto (IA)</option>
         <option value="0">Entrada ya</option>
         <option value="60">Esperar 1m</option>
         <option value="120">Esperar 2m</option>
-        <option value="180" selected>Esperar 3m</option>
+        <option value="180">Esperar 3m</option>
       </select>
-      <button id="btnAnalyze" class="flex-1 bg-white text-black font-semibold rounded-xl py-3 text-sm active:scale-[0.99] transition-transform duration-100">
+      <button id="btnAnalyze" class="tap-btn flex-1 bg-white text-black font-semibold rounded-xl py-3 text-sm">
         Ejecutar análisis
       </button>
     </div>
@@ -268,6 +272,10 @@
     const user = tg?.initDataUnsafe?.user;
     const backendInput = document.getElementById('backendInput');
     backendInput.value = location.origin;
+
+    const haptic = (style = 'light') => {
+      try { tg?.HapticFeedback?.impactOccurred?.(style); } catch {}
+    };
 
     const OWNER_ID = 8742248143;
     const isOwner = Number(user?.id) === OWNER_ID;
@@ -287,8 +295,8 @@
     const tickBuffer = [];
     const mtfCache = {};
     const tfSeconds = { '5m':300, '15m':900, '1h':3600, '4h':14400, '1d':86400 };
-    const histKey = 'btc_updown_hist_pro_v10_2';
-    const LEARN_KEY = 'btc_bot_learning_v3_2';
+    const histKey = 'btc_updown_hist_pro_v10_3';
+    const LEARN_KEY = 'btc_bot_learning_v3_3';
 
     const lowSpec = () => Boolean(navigator.deviceMemory && navigator.deviceMemory <= 4) || Boolean(navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
     const perfCapDpr = () => Math.min(window.devicePixelRatio || 1, lowSpec() ? 1.25 : 2);
@@ -412,6 +420,23 @@
       return { label, penalty: Math.min(28, Math.round(risk * 0.28)) };
     }
 
+    function deduceWaitSeconds({ modeVal, remSec, rvol, bouncePenalty, rectPasses, isTactical }) {
+      const s = tfSeconds[tf] || 900;
+      const elapsedRatio = 1 - Math.max(0, Math.min(1, remSec / s));
+      if (modeVal !== 'auto') {
+        const manual = Number(modeVal || 0);
+        if (remSec <= 65) return 0;
+        return Math.min(manual, Math.max(0, remSec - 45));
+      }
+      // Ayudante externo (deducción automática por ciclo de vela + liquidez + verificadores)
+      if (remSec <= 75 || elapsedRatio >= 0.85) return 0;
+      if (isTactical && rvol < 0.85) return 0;
+      let sec = 60;
+      if (remSec >= 300 && (bouncePenalty >= 14 || rectPasses <= 1)) sec = 120;
+      if (remSec >= 540 && rvol < 0.75 && bouncePenalty >= 18) sec = 180;
+      return Math.min(sec, Math.max(0, remSec - 50));
+    }
+
     function activateTrade(setup, entryPrice) {
       const atr = setup.atr, isUp = setup.dir === 'SUBIR';
       const mult = setup.tactical ? 0.72 : 1.05;
@@ -425,7 +450,7 @@
       sEl.className = 'text-sm font-mono font-bold text-rose-300 mt-0.5';
       tEl.textContent = fmt(target);
       sEl.textContent = fmt(stop);
-      recordSignalForLearning(setup.dir, setup.tf, entryPrice, target, stop, setup.candleCloseAt, setup.waitSec || 0, setup.rvol ?? 1);
+      recordSignalForLearning(setup.dir, setup.tf, entryPrice, target, stop, setup.candleCloseAt, setup.waitSec || 0, setup.isAutoWait || false, setup.rvol ?? 1);
       renderLearningSummary();
       lastSignal = { dir: setup.dir, conf: setup.conf, confluence: setup.confluence, entry: fmt(entryPrice), target: fmt(target), stop: fmt(stop) };
     }
@@ -439,10 +464,10 @@
       const badge = document.getElementById('liveTradeState');
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
 
-      if (reachedZone && rect.passes < 1 && pendingSetup.extensions < 2 && remSec > 10) {
+      if (reachedZone && rect.passes < 1 && pendingSetup.extensions < 1 && remSec > 18) {
         pendingSetup.extensions += 1;
-        pendingSetup.waitUntil += 15000;
-        badge.textContent = `FILTRO ${remSec + 15}s`;
+        pendingSetup.waitUntil += 10000;
+        badge.textContent = `FILTRO ${remSec + 10}s`;
         badge.className = 'px-2 py-0.5 rounded font-mono bg-amber-500/20 text-amber-300';
         return;
       }
@@ -497,10 +522,10 @@
       pnlEl.className = pnlPct >= 0 ? 'text-emerald-400' : 'text-rose-400';
     }
 
-    function recordSignalForLearning(dir, tfVal, priceVal, targetVal, stopVal, closeAt, waitSec = 0, rvol = 1) {
+    function recordSignalForLearning(dir, tfVal, priceVal, targetVal, stopVal, closeAt, waitSec = 0, isAutoWait = false, rvol = 1) {
       if (dir === 'ESPERAR') return;
       const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
-      db.unshift({ id: Date.now(), tf: tfVal, dir, entry: priceVal, target: targetVal, stop: stopVal, expiresAt: closeAt, status: 'OPEN', waitSec, rvol });
+      db.unshift({ id: Date.now(), tf: tfVal, dir, entry: priceVal, target: targetVal, stop: stopVal, expiresAt: closeAt, status: 'OPEN', waitSec, isAutoWait, rvol });
       localStorage.setItem(LEARN_KEY, JSON.stringify(db.slice(0, 120)));
     }
 
@@ -536,8 +561,8 @@
       const db = JSON.parse(localStorage.getItem(LEARN_KEY) || '[]');
       const closed = db.filter(x => x.status !== 'OPEN');
       const wins = closed.filter(x => x.status.startsWith('WIN')).length;
-      const waitBucket = summarizeBucket(db.filter(x => (x.waitSec || 0) > 0));
-      const nowBucket = summarizeBucket(db.filter(x => (x.waitSec || 0) === 0));
+      const waitBucket = summarizeBucket(db.filter(x => (x.waitSec || 0) > 0 || x.isAutoWait));
+      const nowBucket = summarizeBucket(db.filter(x => (x.waitSec || 0) === 0 && !x.isAutoWait));
       return { total: closed.length, wins, wr: closed.length ? Math.round((wins / closed.length) * 100) : null, waitBucket, nowBucket };
     }
 
@@ -546,7 +571,7 @@
       document.getElementById('learnSummary').textContent = st.total
         ? `Memoria global: ${st.wins}/${st.total} (${st.wr}% win-rate · peso adaptativo activo)`
         : 'Memoria global: sin cierres evaluados aún.';
-      document.getElementById('waitStatsCard').textContent = `Espera 1m-3m: ${st.waitBucket}`;
+      document.getElementById('waitStatsCard').textContent = `Espera / Auto: ${st.waitBucket}`;
       document.getElementById('nowStatsCard').textContent = `Entrada ya: ${st.nowBucket}`;
     }
 
@@ -725,7 +750,7 @@
         const realIdx = viewBars.length - 1 - idx;
         const pct = (((k.c - k.o) / k.o) * 100).toFixed(2), up = k.c >= k.o;
         const t = new Date(k.t * 1000).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
-        return `<button onclick="showCandleInfo(${realIdx})" class="w-full flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2 text-left">
+        return `<button onclick="showCandleInfo(${realIdx})" class="tap-btn w-full flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2 text-left">
           <div><span class="font-bold ${up ? 'text-emerald-400' : 'text-rose-400'}">${up ? 'SUBIÓ' : 'BAJÓ'}</span> <span class="text-zinc-400 ml-1">${t}</span></div>
           <div class="font-mono text-zinc-200">$${k.c.toLocaleString('en-US', { maximumFractionDigits:1 })} <span class="${up ? 'text-emerald-400' : 'text-rose-400'} ml-1">${pct >= 0 ? '+' : ''}${pct}%</span></div>
         </button>`;
@@ -735,7 +760,7 @@
     const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     async function runAnalysis() {
-      if (isAnalyzing) return; isAnalyzing = true;
+      if (isAnalyzing) return; isAnalyzing = true; haptic('medium');
       const scanBox = document.getElementById('scanBox'), scanStep = document.getElementById('scanStepTxt');
       scanBox.classList.remove('hidden'); scanStep.textContent = 'Rastreando velas previas y 5m/15m/1h...';
       const frames = ['5m', '15m', '1h'], results = {};
@@ -748,8 +773,8 @@
         })
       ]);
       updateStats(); scheduleDraw(); renderRecentCloses();
-      scanStep.textContent = 'Activando verificadores silenciosos y gatillo...';
-      await sleep(220);
+      scanStep.textContent = 'Deduciendo ventana óptima y verificadores...';
+      await sleep(160);
 
       const cur = results[tf] || scoreBars(candles, tf), prevInfo = analyzePrevCandles(candles);
       const weights = document.getElementById('strategySel').value === 'Scalp 5m / Flujo'
@@ -785,8 +810,12 @@
       const confluence = Math.min(98, Math.max(35, Math.round(aligned * 26 + (isTactical ? 10 : 0) + Math.min(20, Math.abs(weighted)) - bounce.penalty * 0.5)));
 
       const atr = Math.max(lastPrice * 0.0018, cur.atr || 60);
-      const waitSec = Number(document.getElementById('waitSel').value || 0);
-      const s = tfSeconds[tf] || 900, candleCloseAt = (Math.floor(Date.now() / 1000 / s) + 1) * s * 1000;
+      const modeVal = document.getElementById('waitSel').value;
+      const s = tfSeconds[tf] || 900;
+      const remSec = s - (Math.floor(Date.now() / 1000) % s);
+      const waitSec = deduceWaitSeconds({ modeVal, remSec, rvol: cur.rvol, bouncePenalty: bounce.penalty, rectPasses: rect.passes, isTactical });
+      const isAutoWait = modeVal === 'auto';
+      const candleCloseAt = (Math.floor(Date.now() / 1000 / s) + 1) * s * 1000;
       const fmt = n => '$' + n.toLocaleString('en-US', { maximumFractionDigits:1 });
 
       const card = document.getElementById('signalCard');
@@ -805,7 +834,7 @@
 
       if (!hardNeutral && waitSec > 0) {
         const triggerPrice = isUp ? lastPrice - atr * 0.35 : lastPrice + atr * 0.35;
-        pendingSetup = { dir, tf, atr, rvol: cur.rvol, conf, confluence, tactical: isTactical, initialPrice: lastPrice, triggerPrice, waitSec, waitUntil: Date.now() + waitSec * 1000, candleCloseAt, extensions: 0 };
+        pendingSetup = { dir, tf, atr, rvol: cur.rvol, conf, confluence, tactical: isTactical, isAutoWait, initialPrice: lastPrice, triggerPrice, waitSec, waitUntil: Date.now() + waitSec * 1000, candleCloseAt, extensions: 0 };
         activeTrade = null;
         document.getElementById('entryTxt').textContent = fmt(triggerPrice);
         const mult = isTactical ? 0.72 : 1.05;
@@ -814,7 +843,7 @@
       } else {
         pendingSetup = null;
         if (!hardNeutral) {
-          activateTrade({ dir, tf, atr, rvol: cur.rvol, conf, confluence, tactical: isTactical, candleCloseAt, waitSec: 0 }, lastPrice);
+          activateTrade({ dir, tf, atr, rvol: cur.rvol, conf, confluence, tactical: isTactical, isAutoWait, candleCloseAt, waitSec: 0 }, lastPrice);
         } else {
           activeTrade = null;
           const refDir = h1Dir === 'DOWN' ? 'BAJAR' : 'SUBIR';
@@ -829,12 +858,10 @@
       }
 
       document.getElementById('thesisTxt').textContent = hardNeutral
-        ? `Verificadores en cautela (${bounce.label}) o MTF dividido (${aligned}/3) sin respaldo 1h/balance. Referencias visibles.`
-        : isTactical
-          ? `Entrada táctica ${dir} respaldada por 1h y balance (${upProb}% UP) con RSI ${cur.rsi.toFixed(1)}. Objetivo acotado.`
-          : waitSec > 0
-            ? `Rastreando vela: espera ${waitSec}s o retroceso a ${fmt(pendingSetup.triggerPrice)} con rectificación activa.`
-            : `Tesis ${dir} fijada en ${fmt(lastPrice)} (${aligned}/3 MTF · RVOL ${cur.rvol.toFixed(2)}x).`;
+        ? `Verificadores en cautela (${bounce.label}) o MTF dividido (${aligned}/3). Quedan ${remSec}s de vela.`
+        : waitSec > 0
+          ? `Espera deducida: ${waitSec}s (quedan ${remSec}s de vela) o retroceso a ${fmt(pendingSetup.triggerPrice)}.`
+          : `Entrada directa en ${fmt(lastPrice)} para proteger el cierre (${remSec}s restantes · RVOL ${cur.rvol.toFixed(2)}x).`;
 
       document.getElementById('rsiVal').textContent = cur.rsi.toFixed(1);
       document.getElementById('macdVal').textContent = (cur.hist >= 0 ? '+' : '') + cur.hist.toFixed(1);
@@ -849,7 +876,7 @@
       document.getElementById('reasonsList').innerHTML = [
         `Velas previas (5): racha de <strong>${prevInfo.streak}</strong> · rango medio <strong>$${Math.round(prevInfo.avgRange)}</strong>.`,
         `VWAP: <strong>${fmt(cur.vwap)}</strong> · Rebote: <strong>${bounce.label}</strong> · Memoria: <strong>${adaptMult.toFixed(2)}x</strong>.`,
-        `Modo: <strong>${isTactical ? 'Táctico (1h+balance)' : waitSec ? waitSec + 's con rectificación silenciosa' : 'inmediata'}</strong>.`
+        `Espera IA: <strong>${waitSec}s</strong> (restante de vela: <strong>${remSec}s</strong> · modo <strong>${isAutoWait ? 'Auto' : 'Manual'}</strong>).`
       ].map(x => `<li>${x}</li>`).join('');
 
       document.getElementById('upProb').textContent = upProb + '%'; document.getElementById('downProb').textContent = downProb + '%';
@@ -864,7 +891,7 @@
 
       updateLiveTradeMonitor();
       const list = JSON.parse(localStorage.getItem(histKey) || '[]');
-      list.unshift({ dir, isNote: hardNeutral, tactical: isTactical, tf, market, prob: conf, confluence, rvol: cur.rvol, waitSec, price: fmt(lastPrice), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
+      list.unshift({ dir, isNote: hardNeutral, tactical: isTactical, isAutoWait, tf, market, prob: conf, confluence, rvol: cur.rvol, waitSec, price: fmt(lastPrice), time: new Date().toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) });
       localStorage.setItem(histKey, JSON.stringify(list.slice(0, 25)));
       renderHist(); scanBox.classList.add('hidden'); isAnalyzing = false;
     }
@@ -874,7 +901,7 @@
       if (!list.length) { el.textContent = 'Sin análisis guardados todavía.'; return; }
       el.innerHTML = list.map(item => {
         const volTag = (item.rvol ?? 1) < 0.8 ? '<span class="text-amber-300 ml-1">· RVOL bajo</span>' : '';
-        const modeTag = item.isNote ? 'NOTA' : (item.tactical ? 'TÁC' : ((item.waitSec || 0) > 0 ? `E${Math.round(item.waitSec / 60)}m` : 'YA'));
+        const modeTag = item.isNote ? 'NOTA' : (item.isAutoWait ? `AUTO ${item.waitSec || 0}s` : (item.tactical ? 'TÁC' : ((item.waitSec || 0) > 0 ? `E${Math.round(item.waitSec / 60)}m` : 'YA')));
         return `<div class="flex items-center justify-between bg-[#090b0f] border border-[#1a1f2b] rounded-xl px-3 py-2">
           <div><span class="font-bold ${item.dir === 'SUBIR' ? 'text-emerald-400' : item.dir === 'BAJAR' ? 'text-rose-400' : 'text-amber-300'}">${item.dir}</span> <span class="text-zinc-300 ml-1.5">${item.tf} · ${modeTag} · ${item.price}</span>${volTag}</div>
           <div class="text-zinc-400 font-mono">${item.prob}% · C${item.confluence || '--'} · ${item.time}</div>
@@ -893,26 +920,29 @@
     canvasEl.addEventListener('touchmove', onPickCandle, { passive: true });
 
     document.querySelectorAll('.mkt-btn').forEach(b => b.onclick = () => {
-      market = b.dataset.market;
-      document.querySelectorAll('.mkt-btn').forEach(x => x.className = 'mkt-btn px-2 py-1 rounded-md text-zinc-400');
-      b.className = 'mkt-btn px-2 py-1 rounded-md bg-amber-400 text-black font-semibold'; fetchMarket();
+      haptic('light'); market = b.dataset.market;
+      document.querySelectorAll('.mkt-btn').forEach(x => x.className = 'tap-btn mkt-btn px-2 py-1 rounded-md text-zinc-400');
+      b.className = 'tap-btn mkt-btn px-2 py-1 rounded-md bg-amber-400 text-black font-semibold'; fetchMarket();
     });
     document.querySelectorAll('.tf-btn').forEach(b => b.onclick = () => {
-      tf = b.dataset.tf; selectedIdx = null; document.getElementById('candleInfo').classList.add('hidden');
-      document.querySelectorAll('.tf-btn').forEach(x => x.className = 'tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300');
-      b.className = 'tf-btn py-1.5 rounded-lg bg-white text-black font-semibold'; fetchMarket();
+      haptic('light'); tf = b.dataset.tf; selectedIdx = null; document.getElementById('candleInfo').classList.add('hidden');
+      document.querySelectorAll('.tf-btn').forEach(x => x.className = 'tap-btn tf-btn py-1.5 rounded-lg bg-[#151922] text-zinc-300');
+      b.className = 'tap-btn tf-btn py-1.5 rounded-lg bg-white text-black font-semibold'; fetchMarket();
     });
     document.querySelectorAll('.tab-btn').forEach(b => b.onclick = () => {
+      haptic('light');
       document.querySelectorAll('.tab-btn').forEach(x => x.classList.remove('tab-active')); b.classList.add('tab-active');
       ['analisis', 'updown', 'historial'].forEach(t => document.getElementById('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
       if (b.dataset.tab === 'historial') renderLearningSummary();
     });
     document.getElementById('btnAnalyze').onclick = runAnalysis;
     document.getElementById('btnClearHist').onclick = () => {
+      haptic('rigid');
       localStorage.removeItem(histKey); localStorage.removeItem(LEARN_KEY);
       activeTrade = null; pendingSetup = null; updateLiveTradeMonitor(); renderHist(); renderLearningSummary();
     };
     document.getElementById('btnAlert').onclick = async () => {
+      haptic('light');
       const base = backendInput.value.replace(/\/+$/, ''), s = lastSignal;
       const text = s
         ? `BTC Up/Down AI Pro (${market} ${tf}) → ${s.dir} (${s.conf}% · C${s.confluence}/100) | Ent: ${s.entry} · Obj: ${s.target} · SL: ${s.stop}`
