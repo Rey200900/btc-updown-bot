@@ -69,3 +69,64 @@ app.post("/api/notify", async (req, res) => {
 });
 
 app.listen(process.env.PORT || 3000);
+const intelCache = new Map();
+
+app.get('/api/intel', async (req, res) => {
+  const symbol = String(req.query.symbol || 'BTCUSDT').toUpperCase();
+  const market = String(req.query.market || 'PERP').toUpperCase() === 'SPOT' ? 'SPOT' : 'PERP';
+  const cacheKey = `${market}:${symbol}`;
+  const cached = intelCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 4000) return res.json(cached.data);
+
+  try {
+    const base = market === 'PERP' ? 'https://fapi.binance.com' : 'https://api.binance.com';
+    const depthPath = market === 'PERP' ? '/fapi/v1/depth' : '/api/v3/depth';
+
+    const requests = [
+      fetch(`${base}${depthPath}?symbol=${symbol}&limit=50`, { signal: AbortSignal.timeout(4000) })
+    ];
+    if (market === 'PERP') {
+      requests.push(fetch(`${base}/fapi/v1/premiumIndex?symbol=${symbol}`, { signal: AbortSignal.timeout(4000) }));
+    }
+
+    const responses = await Promise.all(requests);
+    if (!responses[0].ok) throw new Error('depth_failed');
+    const depth = await responses[0].json();
+
+    const bidVol = (depth.bids || []).reduce((acc, [, q]) => acc + Number(q || 0), 0);
+    const askVol = (depth.asks || []).reduce((acc, [, q]) => acc + Number(q || 0), 0);
+    const totalVol = Math.max(1e-9, bidVol + askVol);
+    const imbalance = (bidVol - askVol) / totalVol; // -1..1
+
+    let fundingRate = 0;
+    if (market === 'PERP' && responses[1]?.ok) {
+      const prem = await responses[1].json();
+      fundingRate = Number(prem.lastFundingRate || 0);
+    }
+
+    // Sesgo combinado: presión de libro + leve contrapeso por funding extremo
+    let score = imbalance * 100;
+    if (fundingRate > 0.0005) score -= 12;
+    if (fundingRate < -0.0005) score += 12;
+
+    const bias = score >= 8 ? 'UP' : score <= -8 ? 'DOWN' : 'NEUTRAL';
+    const data = {
+      source: 'binance-intel',
+      symbol,
+      market,
+      bias,
+      imbalance: Number(imbalance.toFixed(3)),
+      fundingRate,
+      updatedAt: Date.now()
+    };
+    intelCache.set(cacheKey, { ts: Date.now(), data });
+    return res.json(data);
+  } catch (err) {
+    return res.status(502).json({
+      source: 'fallback',
+      bias: 'NEUTRAL',
+      error: err?.message || 'intel_unavailable'
+    });
+  }
+});
+
