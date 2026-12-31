@@ -390,7 +390,8 @@
       thesisMeta: null,
       candleVerdict: null,
       history: JSON.parse(localStorage.getItem('btc_updown_hist_v1') || '[]'),
-      backend: localStorage.getItem('btc_updown_backend') || location.origin
+      backend: localStorage.getItem('btc_updown_backend') || location.origin,
+      fetching: false
     };
 
     const backendInput = document.getElementById('backendInput');
@@ -502,60 +503,92 @@
       return 24 * 60 * 60e3;
     }
 
+    async function fetchJsonTimeout(url, ms = 4500) {
+      const ctrl = new AbortController();
+      const id = setTimeout(() => ctrl.abort(), ms);
+      try {
+        const r = await fetch(url, { signal: ctrl.signal });
+        const j = await r.json().catch(() => ({}));
+        return { ok: r.ok, j };
+      } finally {
+        clearTimeout(id);
+      }
+    }
+
     async function fetchKlines(tf = state.interval) {
       const t0 = performance.now();
-      const r = await fetch(`${state.backend}/api/snapshot?market=${state.market}&interval=${tf}`);
-      const j = await r.json().catch(() => ({}));
-      const lat = Math.round(performance.now() - t0);
-      if (tf === state.interval) document.getElementById('latTxt').textContent = `${lat} ms`;
-
-      if (r.ok && Array.isArray(j.klines) && j.klines.length) {
-        return j.klines.map(k => ({
-          t: Number(k[0]), o: Number(k[1]), h: Number(k[2]), l: Number(k[3]),
-          c: Number(k[4]), v: Number(k[5]), ct: Number(k[6])
-        }));
-      }
-
-      const instId = state.market === 'spot' ? 'BTC-USDT' : 'BTC-USDT-SWAP';
-      const barMap = { '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D' };
-      const bar = barMap[tf] || '15m';
-      const okxRes = await fetch(`https://www.okx.com/api/v5/market/candles?instId=${instId}&bar=${bar}&limit=80`);
-      const okxJson = await okxRes.json().catch(() => ({}));
-      const rows = Array.isArray(okxJson.data) ? okxJson.data.slice().reverse() : [];
-      if (!rows.length) throw new Error(j.error || 'snapshot_empty');
-
       const step = intervalMs(tf);
+
+      // 1) Backend Render
+      try {
+        const { ok, j } = await fetchJsonTimeout(
+          `${state.backend}/api/snapshot?market=${state.market}&interval=${tf}`,
+          4500
+        );
+        const lat = Math.round(performance.now() - t0);
+        if (tf === state.interval) document.getElementById('latTxt').textContent = `${lat} ms`;
+        if (ok && Array.isArray(j.klines) && j.klines.length) {
+          return j.klines.map(k => ({
+            t: Number(k[0]), o: Number(k[1]), h: Number(k[2]), l: Number(k[3]),
+            c: Number(k[4]), v: Number(k[5]), ct: Number(k[6]) || (Number(k[0]) + step)
+          }));
+        }
+      } catch {}
+
+      // 2) Respaldo OKX
+      try {
+        const instId = state.market === 'spot' ? 'BTC-USDT' : 'BTC-USDT-SWAP';
+        const barMap = { '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D' };
+        const bar = barMap[tf] || '15m';
+        const { ok, j } = await fetchJsonTimeout(
+          `https://www.okx.com/api/v5/market/candles?instId=${instId}&bar=${bar}&limit=80`,
+          4500
+        );
+        const rows = ok && Array.isArray(j.data) ? j.data.slice().reverse() : [];
+        if (rows.length) {
+          return rows.map(k => {
+            const t = Number(k[0]);
+            return { t, o: Number(k[1]), h: Number(k[2]), l: Number(k[3]), c: Number(k[4]), v: Number(k[5]), ct: t + step };
+          });
+        }
+      } catch {}
+
+      // 3) Respaldo Bybit
+      const category = state.market === 'spot' ? 'spot' : 'linear';
+      const ivMap = { '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D' };
+      const { ok, j } = await fetchJsonTimeout(
+        `https://api.bybit.com/v5/market/kline?category=${category}&symbol=BTCUSDT&interval=${ivMap[tf] || '15'}&limit=80`,
+        4500
+      );
+      const rows = ok && Array.isArray(j?.result?.list) ? j.result.list.slice().reverse() : [];
+      if (!rows.length) throw new Error('upstream_unavailable');
       return rows.map(k => {
         const t = Number(k[0]);
-        return {
-          t,
-          o: Number(k[1]),
-          h: Number(k[2]),
-          l: Number(k[3]),
-          c: Number(k[4]),
-          v: Number(k[5]),
-          ct: t + step
-        };
+        return { t, o: Number(k[1]), h: Number(k[2]), l: Number(k[3]), c: Number(k[4]), v: Number(k[5]), ct: t + step };
       });
     }
 
     async function fetchExternalIntel() {
       try {
-        const r = await fetch(`${state.backend}/api/intel?symbol=BTCUSDT&market=${state.market.toUpperCase()}`);
-        if (!r.ok) throw new Error('intel_http');
-        const j = await r.json();
+        const { ok, j } = await fetchJsonTimeout(
+          `${state.backend}/api/intel?symbol=BTCUSDT&market=${state.market.toUpperCase()}`,
+          4500
+        );
+        if (!ok) throw new Error('intel_http');
         state.intel = {
           source: j.source || 'micro-local',
           bias: j.bias || 'NEUTRAL',
           imbalance: Number(j.imbalance || 0)
         };
       } catch {
-        state.intel = { source: 'micro-local', bias: 'NEUTRAL', imbalance: 0 };
+        state.intel = { source: 'degraded', bias: 'NEUTRAL', imbalance: 0 };
       }
       document.getElementById('intelTxt').textContent = `Intel: ${state.intel.source}`;
     }
 
     async function loadData(forceSnap = false) {
+      if (state.fetching) return;
+      state.fetching = true;
       try {
         const candles = await fetchKlines(state.interval);
         if (!candles.length) return;
@@ -569,7 +602,9 @@
       } catch (e) {
         const chgEl = document.getElementById('chgTxt');
         chgEl.className = 'chg-dn';
-        chgEl.textContent = `Sin velas: ${e?.message || 'error'}`;
+        chgEl.textContent = `Reintentando velas (${e?.message || 'red'})...`;
+      } finally {
+        state.fetching = false;
       }
     }
 
@@ -935,7 +970,8 @@
 
     setInterval(() => {
       const now = Date.now();
-      document.getElementById('tickTxt').textContent = `tick: ${Math.floor((now - state.lastTickAt) / 1000)}s`;
+      const tickSec = Math.floor((now - state.lastTickAt) / 1000);
+      document.getElementById('tickTxt').textContent = `tick: ${tickSec}s`;
       const last = state.candles.at(-1);
       if (last && last.ct) {
         const rem = Math.max(0, Math.floor((last.ct - now) / 1000));
@@ -978,8 +1014,8 @@
     renderHistory();
     loadData(true);
     fetchExternalIntel();
-    setInterval(() => loadData(false), 2000);
-    setInterval(fetchExternalIntel, 6000);
+    setInterval(() => loadData(false), 2500);
+    setInterval(fetchExternalIntel, 7000);
   </script>
 </body>
 </html>
