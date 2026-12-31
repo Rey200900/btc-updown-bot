@@ -69,6 +69,26 @@ app.get("/api/intel", async (req, res) => {
   const cached = intelCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < 4000) return res.json(cached.data);
 
+  const headers = {
+    "User-Agent": "Mozilla/5.0",
+    Accept: "application/json"
+  };
+
+  const computeBias = (bids, asks, fundingRate = 0) => {
+    const bidVol = (bids || []).reduce((acc, [, q]) => acc + Number(q || 0), 0);
+    const askVol = (asks || []).reduce((acc, [, q]) => acc + Number(q || 0), 0);
+    const totalVol = Math.max(1e-9, bidVol + askVol);
+    const imbalance = (bidVol - askVol) / totalVol;
+
+    let score = imbalance * 100;
+    if (fundingRate > 0.0005) score -= 12;
+    if (fundingRate < -0.0005) score += 12;
+
+    const bias = score >= 8 ? "UP" : score <= -8 ? "DOWN" : "NEUTRAL";
+    return { bias, imbalance: Number(imbalance.toFixed(3)), fundingRate };
+  };
+
+  // 1) Intento Binance (PERP o SPOT)
   try {
     const base =
       market === "PERP" ? "https://fapi.binance.com" : "https://api.binance.com";
@@ -76,25 +96,22 @@ app.get("/api/intel", async (req, res) => {
 
     const requests = [
       fetch(`${base}${depthPath}?symbol=${symbol}&limit=50`, {
+        headers,
         signal: AbortSignal.timeout(4000)
       })
     ];
     if (market === "PERP") {
       requests.push(
         fetch(`${base}/fapi/v1/premiumIndex?symbol=${symbol}`, {
+          headers,
           signal: AbortSignal.timeout(4000)
         })
       );
     }
 
     const responses = await Promise.all(requests);
-    if (!responses[0].ok) throw new Error("depth_failed");
+    if (!responses[0].ok) throw new Error(`binance_depth_${responses[0].status}`);
     const depth = await responses[0].json();
-
-    const bidVol = (depth.bids || []).reduce((acc, [, q]) => acc + Number(q || 0), 0);
-    const askVol = (depth.asks || []).reduce((acc, [, q]) => acc + Number(q || 0), 0);
-    const totalVol = Math.max(1e-9, bidVol + askVol);
-    const imbalance = (bidVol - askVol) / totalVol;
 
     let fundingRate = 0;
     if (market === "PERP" && responses[1]?.ok) {
@@ -102,28 +119,73 @@ app.get("/api/intel", async (req, res) => {
       fundingRate = Number(prem.lastFundingRate || 0);
     }
 
-    let score = imbalance * 100;
-    if (fundingRate > 0.0005) score -= 12;
-    if (fundingRate < -0.0005) score += 12;
-
-    const bias = score >= 8 ? "UP" : score <= -8 ? "DOWN" : "NEUTRAL";
+    const calc = computeBias(depth.bids, depth.asks, fundingRate);
     const data = {
       source: "binance-intel",
       symbol,
       market,
-      bias,
-      imbalance: Number(imbalance.toFixed(3)),
-      fundingRate,
+      ...calc,
       updatedAt: Date.now()
     };
     intelCache.set(cacheKey, { ts: Date.now(), data });
     return res.json(data);
-  } catch (err) {
-    return res.status(502).json({
-      source: "fallback",
-      bias: "NEUTRAL",
-      error: err?.message || "intel_unavailable"
-    });
+  } catch (binanceErr) {
+    // 2) Respaldo externo: OKX orderbook
+    try {
+      const instId = market === "SPOT" ? "BTC-USDT" : "BTC-USDT-SWAP";
+      const r = await fetch(
+        `https://www.okx.com/api/v5/market/books?instId=${instId}&sz=50`,
+        { headers, signal: AbortSignal.timeout(4500) }
+      );
+      if (!r.ok) throw new Error(`okx_${r.status}`);
+      const j = await r.json();
+      const book = j?.data?.[0];
+      if (!book) throw new Error("okx_empty");
+
+      const calc = computeBias(book.bids, book.asks, 0);
+      const data = {
+        source: "okx-intel",
+        symbol,
+        market,
+        ...calc,
+        fallbackFrom: binanceErr?.message || "depth_failed",
+        updatedAt: Date.now()
+      };
+      intelCache.set(cacheKey, { ts: Date.now(), data });
+      return res.json(data);
+    } catch (okxErr) {
+      // 3) Respaldo externo: Bybit orderbook
+      try {
+        const category = market === "SPOT" ? "spot" : "linear";
+        const r = await fetch(
+          `https://api.bybit.com/v5/market/orderbook?category=${category}&symbol=BTCUSDT&limit=50`,
+          { headers, signal: AbortSignal.timeout(4500) }
+        );
+        if (!r.ok) throw new Error(`bybit_${r.status}`);
+        const j = await r.json();
+        const book = j?.result;
+        if (!book) throw new Error("bybit_empty");
+
+        const calc = computeBias(book.b, book.a, 0);
+        const data = {
+          source: "bybit-intel",
+          symbol,
+          market,
+          ...calc,
+          fallbackFrom: okxErr?.message || "okx_failed",
+          updatedAt: Date.now()
+        };
+        intelCache.set(cacheKey, { ts: Date.now(), data });
+        return res.json(data);
+      } catch (bybitErr) {
+        return res.status(200).json({
+          source: "degraded",
+          bias: "NEUTRAL",
+          error: bybitErr?.message || "all_orderbooks_blocked",
+          updatedAt: Date.now()
+        });
+      }
+    }
   }
 });
 
