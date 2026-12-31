@@ -8,7 +8,7 @@ app.use(express.static(path.join(process.cwd(), "public")));
 
 const BOT_TOKEN = process.env.BOT_TOKEN || "";
 const SCAN_INTERVAL_MS = Number(process.env.SCAN_INTERVAL_MS || 60000);
-const ALERT_COOLDOWN_MS = Number(process.env.ALERT_COOLDOWN_MS || 12 * 60 * 1000);
+const ALERT_COOLDOWN_MS = Number(process.env.ALERT_COOLDOWN_MS || 15 * 60 * 1000);
 const CALM_COOLDOWN_MS = Number(process.env.CALM_COOLDOWN_MS || 30 * 60 * 1000);
 const STALE_INTEL_MAX_MS = 60 * 1000;
 const STALE_KLINES_MAX_MS = 60 * 1000;
@@ -24,8 +24,9 @@ const TF_CONFIG = {
     compressionAtrPct: 0.22,
     flatSpreadPct: 0.14,
     cascadeMovePct: 1.8,
-    minRvol: 0.50,
-    minRemSec: 120,
+    minRvol: 0.70,
+    minScore: 76,
+    minRemSec: 180,
     minCooldownMs: ALERT_COOLDOWN_MS
   },
   "1h": {
@@ -35,9 +36,10 @@ const TF_CONFIG = {
     compressionAtrPct: 0.35,
     flatSpreadPct: 0.24,
     cascadeMovePct: 2.8,
-    minRvol: 0.65,
-    minRemSec: 300,
-    minCooldownMs: Math.max(ALERT_COOLDOWN_MS, 25 * 60 * 1000)
+    minRvol: 0.75,
+    minScore: 78,
+    minRemSec: 420,
+    minCooldownMs: Math.max(ALERT_COOLDOWN_MS, 30 * 60 * 1000)
   }
 };
 
@@ -407,6 +409,7 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
   const upVotes = [tLow, tMid, tHigh].filter(x => x === "UP").length;
   const align = Math.max(upVotes, 3 - upVotes);
   const dir = upVotes >= 2 ? "UP" : "DOWN";
+  const lowTfOpposes = tLow !== dir;
 
   const ema9 = calcEMA(closes, 9).at(-1);
   const ema21 = calcEMA(closes, 21).at(-1);
@@ -446,7 +449,7 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
 
   const remSec = Math.max(0, Math.round((last.ct - now) / 1000));
   const highVol = atrPct >= cfg.highVolAtrPct;
-  const overextended = (dir === "UP" && rsi >= 80) || (dir === "DOWN" && rsi <= 20);
+  const overextended = (dir === "UP" && rsi >= 76) || (dir === "DOWN" && rsi <= 24);
   const sharpImpulse =
     Math.abs(movePct6) >= cfg.cascadeMovePct ||
     prevBodyPct >= cfg.highVolAtrPct * 1.6;
@@ -460,22 +463,25 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
     !overextended &&
     emaStacked &&
     align >= 2 &&
+    !lowTfOpposes &&
     rvol >= cfg.minRvol &&
     !intelContradicts
   ) {
     regime = "TENDENCIA_LIMPIA";
   }
 
-  let score = 28 + align * 11;
+  let score = 26 + align * 11;
   if (emaStacked) score += 10;
   if (vwapAligned) score += 8;
   if (intelAgrees) score += 12;
-  else if (intelContradicts) score -= 10;
+  else if (intelContradicts) score -= 14;
+  if (!lowTfOpposes) score += 6;
+  else score -= 10;
   if (rvol >= 0.9) score += 8;
   else if (rvol >= cfg.minRvol) score += 3;
-  else score -= 8;
+  else score -= 10;
   if (macdAgrees) score += 7;
-  else score -= 5;
+  else score -= 6;
   if (highVol) score -= 12;
   if (overextended) score -= 12;
   score = Math.max(0, Math.min(96, Math.round(score)));
@@ -483,16 +489,19 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
   const reasons = [];
   if (regime === "CASCADA_TRAMPA") reasons.push(`régimen cascada/trampa (ATR ${atrPct.toFixed(2)}%)`);
   if (regime === "COMPRESION") reasons.push("compresión de rango");
+  if (lowTfOpposes) reasons.push(`${lowTf} en contra (${tLow})`);
   if (overextended) reasons.push(`RSI extremo (${rsi.toFixed(1)})`);
-  if (rvol < cfg.minRvol) reasons.push(`RVOL bajo (${rvol.toFixed(2)}x)`);
+  if (rvol < cfg.minRvol) reasons.push(`RVOL bajo (${rvol.toFixed(2)}x < ${cfg.minRvol.toFixed(2)}x)`);
   if (intelContradicts) reasons.push(`orderbook en contra (${intel.bias})`);
   if (remSec < cfg.minRemSec) reasons.push(`poco tiempo (${remSec}s)`);
-  if (score < 70) reasons.push(`confluencia insuficiente (${score}/100)`);
+  if (score < cfg.minScore) reasons.push(`confluencia insuficiente (${score}/100)`);
 
   const goodPosition =
     regime === "TENDENCIA_LIMPIA" &&
     align >= 2 &&
-    score >= 70 &&
+    !lowTfOpposes &&
+    !intelContradicts &&
+    score >= cfg.minScore &&
     rvol >= cfg.minRvol &&
     !highVol &&
     !overextended &&
@@ -507,6 +516,7 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
     regime,
     score,
     align,
+    lowTfOpposes,
     mtfLabel: `${lowTf}:${tLow}/${midTf}:${tMid}/${highTf}:${tHigh}`,
     emaStacked,
     vwapAligned,
