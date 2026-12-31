@@ -923,7 +923,8 @@
         const dnVotes = 3 - upVotes;
         const align = Math.max(upVotes, dnVotes);
         const mainDir = upVotes >= dnVotes ? "UP" : "DOWN";
-        let score = 45 + align * 12 + (state.intel.bias === mainDir ? 12 : 0) + (rvol >= 0.9 ? 8 : -8);
+        const intelContradicts = state.intel.bias !== "NEUTRAL" && state.intel.bias !== mainDir;
+        let score = 42 + align * 11 + (state.intel.bias === mainDir ? 12 : (intelContradicts ? -14 : 0)) + (rvol >= 0.9 ? 8 : -8);
         score = Math.max(20, Math.min(96, Math.round(score)));
 
         const now = Date.now();
@@ -931,20 +932,27 @@
         const remSec = Math.max(0, Math.round((closeAt - now) / 1000));
         const atrPct = (atr / Math.max(1, last.c)) * 100;
         const highVol = atrPct >= (state.interval === "1h" ? 0.90 : 0.55);
-        const minRvol = state.interval === "15m" ? 0.50 : 0.45;
+        const minRvol = state.interval === "15m" ? 0.70 : 0.75;
+        const lowTfOpposes = state.interval === "15m" && t5 !== mainDir;
         const lowLiq = rvol < minRvol;
-        const overextended = (mainDir === "UP" && rsi >= 80) || (mainDir === "DOWN" && rsi <= 20);
+        const overextended = (mainDir === "UP" && rsi >= 76) || (mainDir === "DOWN" && rsi <= 24);
         const waitMode = document.getElementById("waitSel").value;
 
         let dir = mainDir;
         let reason = "";
-        let bounceRisk = highVol || overextended ? "ALTO" : (rvol < 0.7 ? "MEDIO" : "BAJO");
+        let bounceRisk = highVol || overextended ? "ALTO" : (rvol < 0.75 ? "MEDIO" : "BAJO");
         state.activeTrade = null;
         state.thesisMeta = null;
 
         if (lowLiq) {
           dir = "WAIT";
           reason = `Liquidez débil (RVOL ${rvol.toFixed(2)}x < ${minRvol.toFixed(2)}x). Bloqueo preventivo para evitar cierre en rebote.`;
+        } else if (lowTfOpposes && waitMode === "auto") {
+          dir = "WAIT";
+          reason = `5m va en contra del sesgo principal (${t5}). Esperar alineación antes de entrar.`;
+        } else if (intelContradicts && waitMode === "auto") {
+          dir = "WAIT";
+          reason = `Orderbook en contra (${state.intel.bias}). Esperar confirmación externa.`;
         } else if (overextended && waitMode === "auto" && remSec < 240) {
           dir = "WAIT";
           reason = `PRECAUCIÓN: RSI extremo (${rsi.toFixed(1)}) cerca del cierre. Esperar retroceso antes de entrar.`;
@@ -991,7 +999,7 @@
 
         state.history.unshift({
           dir, tf: state.interval, price: last.c, score,
-          note: overextended ? "RSI extremo" : (lowLiq ? "RVOL bajo" : state.intel.source),
+          note: lowTfOpposes ? "5m contra" : (overextended ? "RSI extremo" : (lowLiq ? "RVOL bajo" : state.intel.source)),
           at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         });
         state.history = state.history.slice(0, 30);
