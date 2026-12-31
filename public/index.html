@@ -36,7 +36,7 @@
     }
     .btn-ghost {
       background: #151c27; color: var(--text); border: 1px solid var(--border);
-      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      padding: 6px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
     }
     .card {
       background: var(--card); border: 1px solid var(--border);
@@ -166,7 +166,10 @@
       <span>BTC Up/Down AI Pro</span>
       <span id="userPill" class="pill">@trader</span>
     </div>
-    <button id="alertBtn" class="btn-ghost">Alertar</button>
+    <div class="row" style="gap:6px;">
+      <button id="alertBtn" class="btn-ghost">Alertar</button>
+      <button id="testAlertBtn" class="btn-ghost">Probar alerta</button>
+    </div>
   </div>
 
   <div class="card">
@@ -249,8 +252,9 @@
         </div>
       </div>
 
-      <div style="margin-top:6px;">
+      <div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <span id="liveTradeState" class="badge b-zinc">SIN SEÑAL</span>
+        <span id="watcherPill" class="badge b-zinc">Vigía: --</span>
       </div>
 
       <div id="signalWord" class="signal-word wait">LISTO</div>
@@ -374,76 +378,110 @@
       tg.ready();
       tg.expand();
       const uname = tg.initDataUnsafe?.user?.username || tg.initDataUnsafe?.user?.first_name;
-      if (uname) document.getElementById('userPill').textContent = '@' + uname;
+      if (uname) document.getElementById("userPill").textContent = "@" + uname;
     }
 
     const state = {
-      market: 'perp',
-      interval: '15m',
+      market: "perp",
+      interval: "15m",
       candles: [],
       displayPrice: null,
       targetPrice: null,
       lastTickAt: Date.now(),
-      intel: { source: 'micro-local', bias: 'NEUTRAL', imbalance: 0 },
+      intel: { source: "micro-local", bias: "NEUTRAL", imbalance: 0 },
       layers: { sr: true, ema: true, vol: true, osc: false },
       activeTrade: null,
       thesisMeta: null,
       candleVerdict: null,
-      history: JSON.parse(localStorage.getItem('btc_updown_hist_v1') || '[]'),
-      backend: localStorage.getItem('btc_updown_backend') || location.origin,
+      history: JSON.parse(localStorage.getItem("btc_updown_hist_v1") || "[]"),
+      backend: localStorage.getItem("btc_updown_backend") || location.origin,
       fetching: false
     };
 
-    const backendInput = document.getElementById('backendInput');
+    const backendInput = document.getElementById("backendInput");
     backendInput.value = state.backend;
-    backendInput.addEventListener('change', () => {
-      state.backend = backendInput.value.trim().replace(/\/$/, '') || location.origin;
-      localStorage.setItem('btc_updown_backend', state.backend);
+    backendInput.addEventListener("change", () => {
+      state.backend = backendInput.value.trim().replace(/\/$/, "") || location.origin;
+      localStorage.setItem("btc_updown_backend", state.backend);
     });
 
-    document.querySelectorAll('.tabs button').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
-        btn.classList.add('active');
-        document.getElementById(btn.dataset.tab).classList.add('active');
+    async function syncTelegramAlerts(sendTest = false) {
+      const initData = tg?.initData || "";
+      const pill = document.getElementById("watcherPill");
+      if (!initData) {
+        pill.textContent = "Vigía: abre en TG";
+        pill.className = "badge b-amber";
+        return;
+      }
+      try {
+        const reg = await fetch(`${state.backend}/api/register-alert`, {
+          method: "POST",
+          headers: { "X-Telegram-Init-Data": initData }
+        });
+        if (!reg.ok) throw new Error("reg_fail");
+        pill.textContent = "Vigía: activo";
+        pill.className = "badge b-green";
+        if (sendTest) {
+          const r = await fetch(`${state.backend}/api/test-alert`, {
+            method: "POST",
+            headers: { "X-Telegram-Init-Data": initData }
+          });
+          tg?.HapticFeedback?.notificationOccurred?.(r.ok ? "success" : "error");
+          pill.textContent = r.ok ? "Alerta enviada" : "Error prueba";
+          pill.className = "badge " + (r.ok ? "b-green" : "b-red");
+        }
+      } catch {
+        pill.textContent = "Vigía: sin auth";
+        pill.className = "badge b-red";
+      }
+    }
+
+    document.getElementById("alertBtn").addEventListener("click", () => syncTelegramAlerts(false));
+    document.getElementById("testAlertBtn").addEventListener("click", () => syncTelegramAlerts(true));
+
+    document.querySelectorAll(".tabs button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tabs button").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(btn.dataset.tab).classList.add("active");
         tg?.HapticFeedback?.selectionChanged?.();
       });
     });
 
-    const layerBtn = document.getElementById('layerBtn');
-    const layerMenu = document.getElementById('layerMenu');
-    layerBtn.addEventListener('click', () => layerMenu.classList.toggle('open'));
-    document.querySelectorAll('.layer-item').forEach(item => {
-      item.addEventListener('click', () => {
+    const layerBtn = document.getElementById("layerBtn");
+    const layerMenu = document.getElementById("layerMenu");
+    layerBtn.addEventListener("click", () => layerMenu.classList.toggle("open"));
+    document.querySelectorAll(".layer-item").forEach(item => {
+      item.addEventListener("click", () => {
         const k = item.dataset.layer;
         state.layers[k] = !state.layers[k];
-        document.getElementById('chk-' + k).textContent = state.layers[k] ? '✓' : '';
-        tg?.HapticFeedback?.impactOccurred?.('light');
+        document.getElementById("chk-" + k).textContent = state.layers[k] ? "✓" : "";
+        tg?.HapticFeedback?.impactOccurred?.("light");
       });
     });
 
-    document.getElementById('mPerp').addEventListener('click', () => setMarket('perp'));
-    document.getElementById('mSpot').addEventListener('click', () => setMarket('spot'));
+    document.getElementById("mPerp").addEventListener("click", () => setMarket("perp"));
+    document.getElementById("mSpot").addEventListener("click", () => setMarket("spot"));
     function setMarket(m) {
       state.market = m;
-      document.getElementById('mPerp').classList.toggle('active', m === 'perp');
-      document.getElementById('mSpot').classList.toggle('active', m === 'spot');
-      document.getElementById('liveBadge').textContent = `• ${m.toUpperCase()} · LIVE`;
+      document.getElementById("mPerp").classList.toggle("active", m === "perp");
+      document.getElementById("mSpot").classList.toggle("active", m === "spot");
+      document.getElementById("liveBadge").textContent = `• ${m.toUpperCase()} · LIVE`;
       loadData(true);
     }
 
-    document.querySelectorAll('#tfBtns button').forEach(btn => {
-      btn.addEventListener('click', () => {
+    document.querySelectorAll("#tfBtns button").forEach(btn => {
+      btn.addEventListener("click", () => {
         state.interval = btn.dataset.tf;
-        document.querySelectorAll('#tfBtns button').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        document.getElementById('closeLbl').textContent = `CIERRE ${state.interval.toUpperCase()}`;
+        document.querySelectorAll("#tfBtns button").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("closeLbl").textContent = `CIERRE ${state.interval.toUpperCase()}`;
         loadData(true);
       });
     });
 
-    const fmt = (n, d = 1) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+    const fmt = (n, d = 1) => Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
     function calcEMA(arr, period) {
       if (!arr.length) return [];
       const k = 2 / (period + 1);
@@ -496,10 +534,10 @@
       return vol > 0 ? pv / vol : (candles.at(-1)?.c || 0);
     }
     function intervalMs(tf) {
-      if (tf === '5m') return 5 * 60e3;
-      if (tf === '15m') return 15 * 60e3;
-      if (tf === '1h') return 60 * 60e3;
-      if (tf === '4h') return 4 * 60 * 60e3;
+      if (tf === "5m") return 5 * 60e3;
+      if (tf === "15m") return 15 * 60e3;
+      if (tf === "1h") return 60 * 60e3;
+      if (tf === "4h") return 4 * 60 * 60e3;
       return 24 * 60 * 60e3;
     }
 
@@ -519,14 +557,13 @@
       const t0 = performance.now();
       const step = intervalMs(tf);
 
-      // 1) Backend Render
       try {
         const { ok, j } = await fetchJsonTimeout(
           `${state.backend}/api/snapshot?market=${state.market}&interval=${tf}`,
           4500
         );
         const lat = Math.round(performance.now() - t0);
-        if (tf === state.interval) document.getElementById('latTxt').textContent = `${lat} ms`;
+        if (tf === state.interval) document.getElementById("latTxt").textContent = `${lat} ms`;
         if (ok && Array.isArray(j.klines) && j.klines.length) {
           return j.klines.map(k => ({
             t: Number(k[0]), o: Number(k[1]), h: Number(k[2]), l: Number(k[3]),
@@ -535,11 +572,10 @@
         }
       } catch {}
 
-      // 2) Respaldo OKX
       try {
-        const instId = state.market === 'spot' ? 'BTC-USDT' : 'BTC-USDT-SWAP';
-        const barMap = { '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D' };
-        const bar = barMap[tf] || '15m';
+        const instId = state.market === "spot" ? "BTC-USDT" : "BTC-USDT-SWAP";
+        const barMap = { "5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D" };
+        const bar = barMap[tf] || "15m";
         const { ok, j } = await fetchJsonTimeout(
           `https://www.okx.com/api/v5/market/candles?instId=${instId}&bar=${bar}&limit=80`,
           4500
@@ -553,15 +589,14 @@
         }
       } catch {}
 
-      // 3) Respaldo Bybit
-      const category = state.market === 'spot' ? 'spot' : 'linear';
-      const ivMap = { '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D' };
+      const category = state.market === "spot" ? "spot" : "linear";
+      const ivMap = { "5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D" };
       const { ok, j } = await fetchJsonTimeout(
-        `https://api.bybit.com/v5/market/kline?category=${category}&symbol=BTCUSDT&interval=${ivMap[tf] || '15'}&limit=80`,
+        `https://api.bybit.com/v5/market/kline?category=${category}&symbol=BTCUSDT&interval=${ivMap[tf] || "15"}&limit=80`,
         4500
       );
       const rows = ok && Array.isArray(j?.result?.list) ? j.result.list.slice().reverse() : [];
-      if (!rows.length) throw new Error('upstream_unavailable');
+      if (!rows.length) throw new Error("upstream_unavailable");
       return rows.map(k => {
         const t = Number(k[0]);
         return { t, o: Number(k[1]), h: Number(k[2]), l: Number(k[3]), c: Number(k[4]), v: Number(k[5]), ct: t + step };
@@ -574,16 +609,33 @@
           `${state.backend}/api/intel?symbol=BTCUSDT&market=${state.market.toUpperCase()}`,
           4500
         );
-        if (!ok) throw new Error('intel_http');
+        if (!ok) throw new Error("intel_http");
         state.intel = {
-          source: j.source || 'micro-local',
-          bias: j.bias || 'NEUTRAL',
+          source: j.source || "micro-local",
+          bias: j.bias || "NEUTRAL",
           imbalance: Number(j.imbalance || 0)
         };
       } catch {
-        state.intel = { source: 'degraded', bias: 'NEUTRAL', imbalance: 0 };
+        state.intel = { source: "degraded", bias: "NEUTRAL", imbalance: 0 };
       }
-      document.getElementById('intelTxt').textContent = `Intel: ${state.intel.source}`;
+      document.getElementById("intelTxt").textContent = `Intel: ${state.intel.source}`;
+    }
+
+    async function fetchWatcherStatus() {
+      try {
+        const { ok, j } = await fetchJsonTimeout(`${state.backend}/api/watcher`, 4000);
+        if (!ok || !j?.watcher) return;
+        const pill = document.getElementById("watcherPill");
+        const tfKey = state.interval === "1h" ? "1h" : "15m";
+        const reg = j.watcher.timeframes?.[tfKey]?.lastStatus || "--";
+        if (j.alertsConfigured) {
+          pill.textContent = `Vigía: ${reg}`;
+          pill.className = "badge b-green";
+        } else {
+          pill.textContent = `Vigía: sin chat (${reg})`;
+          pill.className = "badge b-amber";
+        }
+      } catch {}
     }
 
     async function loadData(forceSnap = false) {
@@ -600,9 +652,9 @@
         updateHeaderStats();
         updateUpDownPanel();
       } catch (e) {
-        const chgEl = document.getElementById('chgTxt');
-        chgEl.className = 'chg-dn';
-        chgEl.textContent = `Reintentando velas (${e?.message || 'red'})...`;
+        const chgEl = document.getElementById("chgTxt");
+        chgEl.className = "chg-dn";
+        chgEl.textContent = `Reintentando velas (${e?.message || "red"})...`;
       } finally {
         state.fetching = false;
       }
@@ -618,12 +670,12 @@
       const vwap = calcVWAP(c);
       const chg = ((last.c - first.o) / first.o) * 100;
 
-      document.getElementById('hiTxt').textContent = `Máx $${fmt(hi, 0)}`;
-      document.getElementById('loTxt').textContent = `Mín $${fmt(lo, 0)}`;
-      document.getElementById('vwapTopTxt').textContent = `VWAP $${fmt(vwap, 0)}`;
-      const chgEl = document.getElementById('chgTxt');
-      chgEl.className = chg >= 0 ? 'chg-up' : 'chg-dn';
-      chgEl.textContent = `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}% rango · Open $${fmt(last.o, 0)}`;
+      document.getElementById("hiTxt").textContent = `Máx $${fmt(hi, 0)}`;
+      document.getElementById("loTxt").textContent = `Mín $${fmt(lo, 0)}`;
+      document.getElementById("vwapTopTxt").textContent = `VWAP $${fmt(vwap, 0)}`;
+      const chgEl = document.getElementById("chgTxt");
+      chgEl.className = chg >= 0 ? "chg-up" : "chg-dn";
+      chgEl.textContent = `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}% rango · Open $${fmt(last.o, 0)}`;
     }
 
     function updateUpDownPanel() {
@@ -636,52 +688,52 @@
       const e21 = calcEMA(closes, 21).at(-1);
       const e50 = calcEMA(closes, 50).at(-1);
 
-      const tickBias = last.c >= last.o ? 'UP' : 'DOWN';
-      const structBias = e9 >= e21 && e21 >= e50 ? 'UP' : (e9 <= e21 && e21 <= e50 ? 'DOWN' : 'NEUTRAL');
-      const vwapBias = last.c >= vwap ? 'UP' : 'DOWN';
+      const tickBias = last.c >= last.o ? "UP" : "DOWN";
+      const structBias = e9 >= e21 && e21 >= e50 ? "UP" : (e9 <= e21 && e21 <= e50 ? "DOWN" : "NEUTRAL");
+      const vwapBias = last.c >= vwap ? "UP" : "DOWN";
       const intelBias = state.intel.bias;
 
       let upPts = 50;
-      if (tickBias === 'UP') upPts += 12; else upPts -= 12;
-      if (structBias === 'UP') upPts += 18; else if (structBias === 'DOWN') upPts -= 18;
-      if (vwapBias === 'UP') upPts += 10; else upPts -= 10;
-      if (intelBias === 'UP') upPts += 10; else if (intelBias === 'DOWN') upPts -= 10;
+      if (tickBias === "UP") upPts += 12; else upPts -= 12;
+      if (structBias === "UP") upPts += 18; else if (structBias === "DOWN") upPts -= 18;
+      if (vwapBias === "UP") upPts += 10; else upPts -= 10;
+      if (intelBias === "UP") upPts += 10; else if (intelBias === "DOWN") upPts -= 10;
       upPts = Math.max(5, Math.min(95, upPts));
       const dnPts = 100 - upPts;
 
-      document.getElementById('udRatioTxt').textContent = `${upPts}% UP · ${dnPts}% DOWN`;
-      document.getElementById('barUp').style.width = `${upPts}%`;
-      document.getElementById('barDn').style.width = `${dnPts}%`;
-      document.getElementById('udUpPct').textContent = `${upPts}%`;
-      document.getElementById('udDnPct').textContent = `${dnPts}%`;
+      document.getElementById("udRatioTxt").textContent = `${upPts}% UP · ${dnPts}% DOWN`;
+      document.getElementById("barUp").style.width = `${upPts}%`;
+      document.getElementById("barDn").style.width = `${dnPts}%`;
+      document.getElementById("udUpPct").textContent = `${upPts}%`;
+      document.getElementById("udDnPct").textContent = `${dnPts}%`;
 
       const setBias = (id, b) => {
         const el = document.getElementById(id);
         el.textContent = b;
-        el.style.color = b === 'UP' ? 'var(--green)' : (b === 'DOWN' ? 'var(--red)' : 'var(--amber)');
+        el.style.color = b === "UP" ? "var(--green)" : (b === "DOWN" ? "var(--red)" : "var(--amber)");
       };
-      setBias('udTick', tickBias);
-      setBias('udStruct', structBias);
-      setBias('udVwap', vwapBias);
-      setBias('udIntel', intelBias);
+      setBias("udTick", tickBias);
+      setBias("udStruct", structBias);
+      setBias("udVwap", vwapBias);
+      setBias("udIntel", intelBias);
 
       const recent = c.slice(-10).reverse();
       let g = 0, r = 0;
-      document.getElementById('recentCloses').innerHTML = recent.map(x => {
+      document.getElementById("recentCloses").innerHTML = recent.map(x => {
         const up = x.c >= x.o;
         if (up) g++; else r++;
         const pct = ((x.c - x.o) / x.o) * 100;
-        const hhmm = new Date(x.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const hhmm = new Date(x.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         return `<div class="hist-item">
-          <div><strong style="color:${up ? 'var(--green)' : 'var(--red)'}">${up ? 'SUBIÓ' : 'BAJÓ'}</strong> <span class="muted">${hhmm}</span></div>
-          <div>$${fmt(x.c, 1)} <span style="color:${up ? 'var(--green)' : 'var(--red)'}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span></div>
+          <div><strong style="color:${up ? "var(--green)" : "var(--red)"}">${up ? "SUBIÓ" : "BAJÓ"}</strong> <span class="muted">${hhmm}</span></div>
+          <div>$${fmt(x.c, 1)} <span style="color:${up ? "var(--green)" : "var(--red)"}">${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%</span></div>
         </div>`;
-      }).join('');
-      document.getElementById('recentCount').textContent = `${g} verdes · ${r} rojas`;
+      }).join("");
+      document.getElementById("recentCount").textContent = `${g} verdes · ${r} rojas`;
     }
 
-    const canvas = document.getElementById('chart');
-    const ctx = canvas.getContext('2d');
+    const canvas = document.getElementById("chart");
+    const ctx = canvas.getContext("2d");
     function resizeCanvas() {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
@@ -689,7 +741,7 @@
       canvas.height = Math.round(rect.height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
-    window.addEventListener('resize', resizeCanvas);
+    window.addEventListener("resize", resizeCanvas);
     resizeCanvas();
 
     function drawChart() {
@@ -709,7 +761,7 @@
         liveCandle.c = state.displayPrice;
         liveCandle.h = Math.max(liveCandle.h, liveCandle.c);
         liveCandle.l = Math.min(liveCandle.l, liveCandle.c);
-        document.getElementById('priceTxt').textContent = '$' + fmt(state.displayPrice, 1);
+        document.getElementById("priceTxt").textContent = "$" + fmt(state.displayPrice, 1);
       }
 
       const oscH = state.layers.osc ? 68 : 0;
@@ -722,7 +774,7 @@
       const e21 = calcEMA(closes, 21);
       const e50 = calcEMA(closes, 50);
 
-      document.getElementById('emaLegend').innerHTML =
+      document.getElementById("emaLegend").innerHTML =
         `<span style="color:var(--blue)">EMA9 ${fmt(e9.at(-1), 0)}</span> &nbsp;` +
         `<span style="color:var(--amber)">EMA21 ${fmt(e21.at(-1), 0)}</span> &nbsp;` +
         `<span style="color:var(--purple)">EMA50 ${fmt(e50.at(-1), 0)}</span>`;
@@ -733,22 +785,22 @@
       minP -= padP; maxP += padP;
       const yOf = p => padT + ((maxP - p) / (maxP - minP)) * plotH;
 
-      ctx.strokeStyle = 'rgba(148,163,184,0.08)';
+      ctx.strokeStyle = "rgba(148,163,184,0.08)";
       ctx.lineWidth = 1;
       for (let i = 0; i <= 4; i++) {
         const y = padT + (plotH / 4) * i;
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(plotW, y); ctx.stroke();
         const pv = maxP - ((maxP - minP) / 4) * i;
-        ctx.fillStyle = '#64748b'; ctx.font = '10px sans-serif';
+        ctx.fillStyle = "#64748b"; ctx.font = "10px sans-serif";
         ctx.fillText(fmt(pv, 0), plotW + 4, y + 3);
       }
 
       if (state.layers.sr) {
         const sup = Math.min(...view.slice(-25).map(x => x.l));
         const res = Math.max(...view.slice(-25).map(x => x.h));
-        ctx.fillStyle = 'rgba(16,185,129,0.08)';
+        ctx.fillStyle = "rgba(16,185,129,0.08)";
         ctx.fillRect(0, yOf(sup) - 4, plotW, 8);
-        ctx.fillStyle = 'rgba(239,68,68,0.08)';
+        ctx.fillStyle = "rgba(239,68,68,0.08)";
         ctx.fillRect(0, yOf(res) - 4, plotW, 8);
       }
 
@@ -758,7 +810,7 @@
         for (let i = 0; i < view.length; i++) {
           const x = i * step + step * 0.18;
           const vh = (view[i].v / maxV) * (plotH * 0.22);
-          ctx.fillStyle = view[i].c >= view[i].o ? 'rgba(16,185,129,0.22)' : 'rgba(239,68,68,0.22)';
+          ctx.fillStyle = view[i].c >= view[i].o ? "rgba(16,185,129,0.22)" : "rgba(239,68,68,0.22)";
           ctx.fillRect(x, padT + plotH - vh, Math.max(2, step * 0.64), vh);
         }
       }
@@ -767,8 +819,8 @@
         const k = view[i];
         const cx = i * step + step * 0.5;
         const up = k.c >= k.o;
-        ctx.strokeStyle = up ? '#10b981' : '#ef4444';
-        ctx.fillStyle = up ? '#10b981' : '#ef4444';
+        ctx.strokeStyle = up ? "#10b981" : "#ef4444";
+        ctx.fillStyle = up ? "#10b981" : "#ef4444";
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(cx, yOf(k.h));
@@ -791,58 +843,58 @@
           });
           ctx.stroke();
         };
-        drawLine(e9, '#38bdf8');
-        drawLine(e21, '#f59e0b');
-        drawLine(e50, '#a78bfa');
+        drawLine(e9, "#38bdf8");
+        drawLine(e21, "#f59e0b");
+        drawLine(e50, "#a78bfa");
       }
 
       if (state.activeTrade) {
         const ty = yOf(state.activeTrade.entry);
-        ctx.fillStyle = state.activeTrade.dir === 'UP' ? '#10b981' : '#ef4444';
-        ctx.font = 'bold 14px sans-serif';
-        ctx.fillText(state.activeTrade.dir === 'UP' ? '▲' : '▼', plotW - 14, ty + 4);
+        ctx.fillStyle = state.activeTrade.dir === "UP" ? "#10b981" : "#ef4444";
+        ctx.font = "bold 14px sans-serif";
+        ctx.fillText(state.activeTrade.dir === "UP" ? "▲" : "▼", plotW - 14, ty + 4);
       }
 
       const ly = yOf(liveCandle.c);
       ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = 'rgba(245,158,11,0.7)';
+      ctx.strokeStyle = "rgba(245,158,11,0.7)";
       ctx.beginPath(); ctx.moveTo(0, ly); ctx.lineTo(plotW, ly); ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = '#f59e0b';
+      ctx.fillStyle = "#f59e0b";
       ctx.fillRect(plotW + 1, ly - 9, padR - 2, 18);
-      ctx.fillStyle = '#0b0f14';
-      ctx.font = 'bold 10px sans-serif';
+      ctx.fillStyle = "#0b0f14";
+      ctx.font = "bold 10px sans-serif";
       ctx.fillText(fmt(liveCandle.c, 0), plotW + 5, ly + 3);
 
       if (state.layers.osc) {
         const topOsc = padT + plotH + 14;
         const rsiArr = calcRSI(closes, 14);
-        ctx.strokeStyle = 'rgba(148,163,184,0.2)';
+        ctx.strokeStyle = "rgba(148,163,184,0.2)";
         ctx.beginPath(); ctx.moveTo(0, topOsc); ctx.lineTo(plotW, topOsc); ctx.stroke();
-        ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.3; ctx.beginPath();
+        ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 1.3; ctx.beginPath();
         rsiArr.forEach((v, i) => {
           const x = i * step + step * 0.5;
           const y = topOsc + ((100 - v) / 100) * (oscH - 18);
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         });
         ctx.stroke();
-        ctx.fillStyle = '#94a3b8'; ctx.font = '10px sans-serif';
+        ctx.fillStyle = "#94a3b8"; ctx.font = "10px sans-serif";
         ctx.fillText(`RSI ${rsiArr.at(-1).toFixed(1)}`, 4, topOsc + 11);
       }
     }
     requestAnimationFrame(drawChart);
 
     async function runAnalysis() {
-      const btn = document.getElementById('runBtn');
-      btn.textContent = 'Analizando...';
-      tg?.HapticFeedback?.impactOccurred?.('medium');
+      const btn = document.getElementById("runBtn");
+      btn.textContent = "Analizando...";
+      tg?.HapticFeedback?.impactOccurred?.("medium");
 
       try {
-        await fetchExternalIntel();
+        await Promise.all([fetchExternalIntel(), fetchWatcherStatus()]);
         const [c5, c15, c1h] = await Promise.all([
-          fetchKlines('5m'), fetchKlines('15m'), fetchKlines('1h')
+          fetchKlines("5m"), fetchKlines("15m"), fetchKlines("1h")
         ]);
-        const c = state.interval === '5m' ? c5 : (state.interval === '1h' ? c1h : (state.candles.length ? state.candles : c15));
+        const c = state.interval === "5m" ? c5 : (state.interval === "1h" ? c1h : (state.candles.length ? state.candles : c15));
         const closes = c.map(x => x.c);
         const last = c.at(-1);
         const rsi = calcRSI(closes, 14).at(-1);
@@ -855,22 +907,22 @@
 
         const trendOf = arr => {
           const cl = arr.map(x => x.c);
-          return calcEMA(cl, 9).at(-1) >= calcEMA(cl, 21).at(-1) ? 'UP' : 'DOWN';
+          return calcEMA(cl, 9).at(-1) >= calcEMA(cl, 21).at(-1) ? "UP" : "DOWN";
         };
         const t5 = trendOf(c5), t15 = trendOf(c15), t1h = trendOf(c1h);
 
-        document.getElementById('rsiVal').textContent = rsi.toFixed(1);
-        document.getElementById('macdVal').textContent = (macdHist >= 0 ? '+' : '') + macdHist.toFixed(1);
-        document.getElementById('emaRel').textContent = e20 >= e50 ? '20 > 50' : '20 < 50';
-        document.getElementById('rvolAtr').textContent = `${rvol.toFixed(2)}x / $${fmt(atr, 0)}`;
-        document.getElementById('mtf5m').innerHTML = `5m: <strong style="color:${t5==='UP'?'var(--green)':'var(--red)'}">${t5}</strong>`;
-        document.getElementById('mtf15m').innerHTML = `15m: <strong style="color:${t15==='UP'?'var(--green)':'var(--red)'}">${t15}</strong>`;
-        document.getElementById('mtf1h').innerHTML = `1h: <strong style="color:${t1h==='UP'?'var(--green)':'var(--red)'}">${t1h}</strong>`;
+        document.getElementById("rsiVal").textContent = rsi.toFixed(1);
+        document.getElementById("macdVal").textContent = (macdHist >= 0 ? "+" : "") + macdHist.toFixed(1);
+        document.getElementById("emaRel").textContent = e20 >= e50 ? "20 > 50" : "20 < 50";
+        document.getElementById("rvolAtr").textContent = `${rvol.toFixed(2)}x / $${fmt(atr, 0)}`;
+        document.getElementById("mtf5m").innerHTML = `5m: <strong style="color:${t5==="UP"?"var(--green)":"var(--red)"}">${t5}</strong>`;
+        document.getElementById("mtf15m").innerHTML = `15m: <strong style="color:${t15==="UP"?"var(--green)":"var(--red)"}">${t15}</strong>`;
+        document.getElementById("mtf1h").innerHTML = `1h: <strong style="color:${t1h==="UP"?"var(--green)":"var(--red)"}">${t1h}</strong>`;
 
-        const upVotes = [t5, t15, t1h].filter(x => x === 'UP').length;
+        const upVotes = [t5, t15, t1h].filter(x => x === "UP").length;
         const dnVotes = 3 - upVotes;
         const align = Math.max(upVotes, dnVotes);
-        const mainDir = upVotes >= dnVotes ? 'UP' : 'DOWN';
+        const mainDir = upVotes >= dnVotes ? "UP" : "DOWN";
         let score = 45 + align * 12 + (state.intel.bias === mainDir ? 12 : 0) + (rvol >= 0.9 ? 8 : -8);
         score = Math.max(20, Math.min(96, Math.round(score)));
 
@@ -878,25 +930,26 @@
         const closeAt = last.ct || (now + intervalMs(state.interval));
         const remSec = Math.max(0, Math.round((closeAt - now) / 1000));
         const atrPct = (atr / Math.max(1, last.c)) * 100;
-        const highVol = atrPct >= 0.55;
-        const lowLiq = rvol < 0.45;
-        const overextended = (mainDir === 'UP' && rsi >= 80) || (mainDir === 'DOWN' && rsi <= 20);
-        const waitMode = document.getElementById('waitSel').value;
+        const highVol = atrPct >= (state.interval === "1h" ? 0.90 : 0.55);
+        const minRvol = state.interval === "15m" ? 0.50 : 0.45;
+        const lowLiq = rvol < minRvol;
+        const overextended = (mainDir === "UP" && rsi >= 80) || (mainDir === "DOWN" && rsi <= 20);
+        const waitMode = document.getElementById("waitSel").value;
 
         let dir = mainDir;
-        let reason = '';
-        let bounceRisk = highVol || overextended ? 'ALTO' : (rvol < 0.7 ? 'MEDIO' : 'BAJO');
+        let reason = "";
+        let bounceRisk = highVol || overextended ? "ALTO" : (rvol < 0.7 ? "MEDIO" : "BAJO");
         state.activeTrade = null;
         state.thesisMeta = null;
 
         if (lowLiq) {
-          dir = 'WAIT';
-          reason = `Liquidez débil (RVOL ${rvol.toFixed(2)}x < 0.45x). Bloqueo preventivo para evitar cierre en rebote.`;
-        } else if (overextended && waitMode === 'auto' && remSec < 240) {
-          dir = 'WAIT';
+          dir = "WAIT";
+          reason = `Liquidez débil (RVOL ${rvol.toFixed(2)}x < ${minRvol.toFixed(2)}x). Bloqueo preventivo para evitar cierre en rebote.`;
+        } else if (overextended && waitMode === "auto" && remSec < 240) {
+          dir = "WAIT";
           reason = `PRECAUCIÓN: RSI extremo (${rsi.toFixed(1)}) cerca del cierre. Esperar retroceso antes de entrar.`;
         } else if (align < 2) {
-          dir = 'WAIT';
+          dir = "WAIT";
           reason = `Temporalidades divididas (${align}/3 MTF). Mejor esperar confirmación.`;
         } else {
           state.activeTrade = { dir, entry: last.c, closeAt, rvol };
@@ -914,98 +967,98 @@
           downProb: upVotes === 3 ? 18 : (upVotes === 2 ? 38 : (upVotes === 1 ? 62 : 82))
         };
 
-        const card = document.getElementById('verdictCard');
-        const sw = document.getElementById('signalWord');
-        const badge = document.getElementById('liveTradeState');
-        card.className = 'verdict-card ' + (dir === 'UP' ? 'up' : (dir === 'DOWN' ? 'down' : 'wait'));
-        sw.className = 'signal-word ' + (dir === 'UP' ? 'up' : (dir === 'DOWN' ? 'down' : 'wait'));
-        sw.textContent = dir === 'UP' ? 'SUBIR' : (dir === 'DOWN' ? 'BAJAR' : 'ESPERAR');
-        badge.className = 'badge ' + (dir === 'WAIT' ? (highVol ? 'b-red' : 'b-amber') : 'b-green');
-        badge.textContent = dir === 'WAIT' ? (highVol ? 'ALTA VOLATILIDAD' : 'SIN SEÑAL') : 'ACTIVA';
+        const card = document.getElementById("verdictCard");
+        const sw = document.getElementById("signalWord");
+        const badge = document.getElementById("liveTradeState");
+        card.className = "verdict-card " + (dir === "UP" ? "up" : (dir === "DOWN" ? "down" : "wait"));
+        sw.className = "signal-word " + (dir === "UP" ? "up" : (dir === "DOWN" ? "down" : "wait"));
+        sw.textContent = dir === "UP" ? "SUBIR" : (dir === "DOWN" ? "BAJAR" : "ESPERAR");
+        badge.className = "badge " + (dir === "WAIT" ? (highVol ? "b-red" : "b-amber") : "b-green");
+        badge.textContent = dir === "WAIT" ? (highVol ? "ALTA VOLATILIDAD" : "SIN SEÑAL") : "ACTIVA";
 
-        document.getElementById('confScore').textContent = `Confluencia ${score}/100`;
-        document.getElementById('mtfAlign').textContent = `ALINEACIÓN ${align}/3 MTF`;
-        document.getElementById('confPct').textContent = `${Math.max(50, Math.min(88, score - 12))}%`;
-        document.getElementById('thesisTxt').textContent = (dir === 'WAIT' && highVol)
+        document.getElementById("confScore").textContent = `Confluencia ${score}/100`;
+        document.getElementById("mtfAlign").textContent = `ALINEACIÓN ${align}/3 MTF`;
+        document.getElementById("confPct").textContent = `${Math.max(50, Math.min(88, score - 12))}%`;
+        document.getElementById("thesisTxt").textContent = (dir === "WAIT" && highVol)
           ? `MERCADO MUY VOLÁTIL (ATR ${atrPct.toFixed(2)}%) sin entrada segura. Veredicto al cierre; puedes hacer otras cosas.`
           : reason;
-        document.getElementById('entryTxt').textContent = `$${fmt(last.c, 1)}`;
-        const tp = dir === 'DOWN' ? last.c - atr * 1.1 : last.c + atr * 1.1;
-        const sl = dir === 'DOWN' ? last.c + atr * 1.2 : last.c - atr * 1.2;
-        document.getElementById('tpTxt').textContent = `$${fmt(tp, 1)}`;
-        document.getElementById('slTxt').textContent = `$${fmt(sl, 1)}`;
-        document.getElementById('bounceTxt').textContent = `Riesgo rebote cierre: ${bounceRisk}`;
+        document.getElementById("entryTxt").textContent = `$${fmt(last.c, 1)}`;
+        const tp = dir === "DOWN" ? last.c - atr * 1.1 : last.c + atr * 1.1;
+        const sl = dir === "DOWN" ? last.c + atr * 1.2 : last.c - atr * 1.2;
+        document.getElementById("tpTxt").textContent = `$${fmt(tp, 1)}`;
+        document.getElementById("slTxt").textContent = `$${fmt(sl, 1)}`;
+        document.getElementById("bounceTxt").textContent = `Riesgo rebote cierre: ${bounceRisk}`;
 
         state.history.unshift({
           dir, tf: state.interval, price: last.c, score,
-          note: overextended ? 'RSI extremo' : (lowLiq ? 'RVOL bajo' : state.intel.source),
-          at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          note: overextended ? "RSI extremo" : (lowLiq ? "RVOL bajo" : state.intel.source),
+          at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         });
         state.history = state.history.slice(0, 30);
-        localStorage.setItem('btc_updown_hist_v1', JSON.stringify(state.history));
+        localStorage.setItem("btc_updown_hist_v1", JSON.stringify(state.history));
         renderHistory();
       } finally {
-        btn.textContent = 'Ejecutar análisis';
+        btn.textContent = "Ejecutar análisis";
       }
     }
 
     function renderHistory() {
-      document.getElementById('memSummary').textContent = `Registros guardados: ${state.history.length}`;
-      document.getElementById('histList').innerHTML = state.history.map(h => `
+      document.getElementById("memSummary").textContent = `Registros guardados: ${state.history.length}`;
+      document.getElementById("histList").innerHTML = state.history.map(h => `
         <div class="hist-item">
           <div>
-            <strong style="color:${h.dir==='UP'?'var(--green)':(h.dir==='DOWN'?'var(--red)':'var(--amber)')}">${h.dir==='UP'?'SUBIR':(h.dir==='DOWN'?'BAJAR':'ESPERAR')}</strong>
+            <strong style="color:${h.dir==="UP"?"var(--green)":(h.dir==="DOWN"?"var(--red)":"var(--amber)")}">${h.dir==="UP"?"SUBIR":(h.dir==="DOWN"?"BAJAR":"ESPERAR")}</strong>
             <span class="muted">${h.tf} · $${fmt(h.price, 1)} · ${h.note}</span>
           </div>
           <div class="muted">C${h.score} · ${h.at}</div>
         </div>
-      `).join('');
+      `).join("");
     }
-    document.getElementById('clearHistBtn').addEventListener('click', () => {
+    document.getElementById("clearHistBtn").addEventListener("click", () => {
       state.history = [];
-      localStorage.removeItem('btc_updown_hist_v1');
+      localStorage.removeItem("btc_updown_hist_v1");
       renderHistory();
     });
-    document.getElementById('runBtn').addEventListener('click', runAnalysis);
+    document.getElementById("runBtn").addEventListener("click", runAnalysis);
 
     setInterval(() => {
       const now = Date.now();
       const tickSec = Math.floor((now - state.lastTickAt) / 1000);
-      document.getElementById('tickTxt').textContent = `tick: ${tickSec}s`;
+      document.getElementById("tickTxt").textContent = `tick: ${tickSec}s`;
       const last = state.candles.at(-1);
       if (last && last.ct) {
         const rem = Math.max(0, Math.floor((last.ct - now) / 1000));
-        const mm = String(Math.floor(rem / 60)).padStart(2, '0');
-        const ss = String(rem % 60).padStart(2, '0');
-        document.getElementById('timerTxt').textContent = `${mm}:${ss}`;
+        const mm = String(Math.floor(rem / 60)).padStart(2, "0");
+        const ss = String(rem % 60).padStart(2, "0");
+        document.getElementById("timerTxt").textContent = `${mm}:${ss}`;
       }
 
       if (state.thesisMeta) {
         const rem = Math.max(0, Math.round((state.thesisMeta.closeAt - now) / 1000));
-        const statusPart = rem > 0 ? `${rem}s restantes` : 'vela cerrada';
-        document.getElementById('thesisTxt').textContent =
+        const statusPart = rem > 0 ? `${rem}s restantes` : "vela cerrada";
+        document.getElementById("thesisTxt").textContent =
           `${state.thesisMeta.prefix} (${statusPart} · ${state.thesisMeta.suffix}).`;
       }
 
       if (state.activeTrade && state.displayPrice !== null) {
         const { dir, entry, closeAt } = state.activeTrade;
-        const pct = ((state.displayPrice - entry) / entry) * 100 * (dir === 'UP' ? 1 : -1);
-        const pnlEl = document.getElementById('pnlTxt');
-        pnlEl.textContent = `PnL flotante: ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
-        pnlEl.style.color = pct >= 0 ? 'var(--green)' : 'var(--red)';
+        const pct = ((state.displayPrice - entry) / entry) * 100 * (dir === "UP" ? 1 : -1);
+        const pnlEl = document.getElementById("pnlTxt");
+        pnlEl.textContent = `PnL flotante: ${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+        pnlEl.style.color = pct >= 0 ? "var(--green)" : "var(--red)";
         if (now >= closeAt) {
-          const badge = document.getElementById('liveTradeState');
-          badge.textContent = pct >= 0 ? 'CIERRE +OK' : 'CIERRE -NO';
-          badge.className = 'badge ' + (pct >= 0 ? 'b-green' : 'b-red');
+          const badge = document.getElementById("liveTradeState");
+          badge.textContent = pct >= 0 ? "CIERRE +OK" : "CIERRE -NO";
+          badge.className = "badge " + (pct >= 0 ? "b-green" : "b-red");
           state.activeTrade = null;
         }
       } else if (state.candleVerdict && now >= state.candleVerdict.closeAt - 1000) {
         const v = state.candleVerdict;
-        const badge = document.getElementById('liveTradeState');
-        const finalBias = v.upProb === v.downProb ? 'EMPATE' : (v.upProb > v.downProb ? 'SESGO SUBIR' : 'SESGO BAJAR');
-        badge.textContent = v.highVol ? 'CIERRE · VOLÁTIL' : 'VEREDICTO FINAL';
-        badge.className = 'badge b-zinc';
-        document.getElementById('thesisTxt').textContent =
+        const badge = document.getElementById("liveTradeState");
+        const finalBias = v.upProb === v.downProb ? "EMPATE" : (v.upProb > v.downProb ? "SESGO SUBIR" : "SESGO BAJAR");
+        badge.textContent = v.highVol ? "CIERRE · VOLÁTIL" : "VEREDICTO FINAL";
+        badge.className = "badge b-zinc";
+        document.getElementById("thesisTxt").textContent =
           `Vela cerrada sin entrada ejecutada. Veredicto final: ${finalBias} (${v.upProb}%/${v.downProb}%).`;
         state.candleVerdict = null;
       }
@@ -1014,8 +1067,11 @@
     renderHistory();
     loadData(true);
     fetchExternalIntel();
+    fetchWatcherStatus();
+    if (tg?.initData) syncTelegramAlerts(false).catch(() => {});
     setInterval(() => loadData(false), 2500);
     setInterval(fetchExternalIntel, 7000);
+    setInterval(fetchWatcherStatus, 15000);
   </script>
 </body>
 </html>
