@@ -236,7 +236,6 @@
     <button data-tab="tab-history">Historial</button>
   </div>
 
-  <!-- TAB ANÁLISIS -->
   <div id="tab-analysis" class="panel active">
     <div id="verdictCard" class="verdict-card">
       <div class="row">
@@ -299,7 +298,6 @@
     </div>
   </div>
 
-  <!-- TAB UP/DOWN -->
   <div id="tab-updown" class="panel">
     <div class="card">
       <div class="row">
@@ -337,7 +335,6 @@
     </div>
   </div>
 
-  <!-- TAB HISTORIAL -->
   <div id="tab-history" class="panel">
     <div class="card">
       <div class="row" style="margin-bottom:8px;">
@@ -403,7 +400,6 @@
       localStorage.setItem('btc_updown_backend', state.backend);
     });
 
-    // UI Tabs
     document.querySelectorAll('.tabs button').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
@@ -414,7 +410,6 @@
       });
     });
 
-    // Layer Menu
     const layerBtn = document.getElementById('layerBtn');
     const layerMenu = document.getElementById('layerMenu');
     layerBtn.addEventListener('click', () => layerMenu.classList.toggle('open'));
@@ -427,7 +422,6 @@
       });
     });
 
-    // Market & TF switches
     document.getElementById('mPerp').addEventListener('click', () => setMarket('perp'));
     document.getElementById('mSpot').addEventListener('click', () => setMarket('spot'));
     function setMarket(m) {
@@ -448,7 +442,6 @@
       });
     });
 
-    // Helpers
     const fmt = (n, d = 1) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
     function calcEMA(arr, period) {
       if (!arr.length) return [];
@@ -501,7 +494,6 @@
       }
       return vol > 0 ? pv / vol : (candles.at(-1)?.c || 0);
     }
-
     function intervalMs(tf) {
       if (tf === '5m') return 5 * 60e3;
       if (tf === '15m') return 15 * 60e3;
@@ -510,18 +502,41 @@
       return 24 * 60 * 60e3;
     }
 
-    // Fetch Market & Intel
     async function fetchKlines(tf = state.interval) {
       const t0 = performance.now();
       const r = await fetch(`${state.backend}/api/snapshot?market=${state.market}&interval=${tf}`);
-      if (!r.ok) throw new Error('snapshot_fail');
-      const j = await r.json();
+      const j = await r.json().catch(() => ({}));
       const lat = Math.round(performance.now() - t0);
       if (tf === state.interval) document.getElementById('latTxt').textContent = `${lat} ms`;
-      return (j.klines || []).map(k => ({
-        t: Number(k[0]), o: Number(k[1]), h: Number(k[2]), l: Number(k[3]),
-        c: Number(k[4]), v: Number(k[5]), ct: Number(k[6])
-      }));
+
+      if (r.ok && Array.isArray(j.klines) && j.klines.length) {
+        return j.klines.map(k => ({
+          t: Number(k[0]), o: Number(k[1]), h: Number(k[2]), l: Number(k[3]),
+          c: Number(k[4]), v: Number(k[5]), ct: Number(k[6])
+        }));
+      }
+
+      const instId = state.market === 'spot' ? 'BTC-USDT' : 'BTC-USDT-SWAP';
+      const barMap = { '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D' };
+      const bar = barMap[tf] || '15m';
+      const okxRes = await fetch(`https://www.okx.com/api/v5/market/candles?instId=${instId}&bar=${bar}&limit=80`);
+      const okxJson = await okxRes.json().catch(() => ({}));
+      const rows = Array.isArray(okxJson.data) ? okxJson.data.slice().reverse() : [];
+      if (!rows.length) throw new Error(j.error || 'snapshot_empty');
+
+      const step = intervalMs(tf);
+      return rows.map(k => {
+        const t = Number(k[0]);
+        return {
+          t,
+          o: Number(k[1]),
+          h: Number(k[2]),
+          l: Number(k[3]),
+          c: Number(k[4]),
+          v: Number(k[5]),
+          ct: t + step
+        };
+      });
     }
 
     async function fetchExternalIntel() {
@@ -552,7 +567,9 @@
         updateHeaderStats();
         updateUpDownPanel();
       } catch (e) {
-        console.warn('loadData err:', e);
+        const chgEl = document.getElementById('chgTxt');
+        chgEl.className = 'chg-dn';
+        chgEl.textContent = `Sin velas: ${e?.message || 'error'}`;
       }
     }
 
@@ -628,7 +645,6 @@
       document.getElementById('recentCount').textContent = `${g} verdes · ${r} rojas`;
     }
 
-    // Smooth 60-120fps Canvas Engine
     const canvas = document.getElementById('chart');
     const ctx = canvas.getContext('2d');
     function resizeCanvas() {
@@ -649,7 +665,6 @@
       ctx.clearRect(0, 0, w, h);
       if (c.length < 5) return;
 
-      // Smooth price lerp
       if (state.targetPrice !== null && state.displayPrice !== null) {
         state.displayPrice += (state.targetPrice - state.displayPrice) * 0.14;
       }
@@ -683,7 +698,6 @@
       minP -= padP; maxP += padP;
       const yOf = p => padT + ((maxP - p) / (maxP - minP)) * plotH;
 
-      // Grid lines
       ctx.strokeStyle = 'rgba(148,163,184,0.08)';
       ctx.lineWidth = 1;
       for (let i = 0; i <= 4; i++) {
@@ -694,7 +708,6 @@
         ctx.fillText(fmt(pv, 0), plotW + 4, y + 3);
       }
 
-      // Support / Resistance zones
       if (state.layers.sr) {
         const sup = Math.min(...view.slice(-25).map(x => x.l));
         const res = Math.max(...view.slice(-25).map(x => x.h));
@@ -704,7 +717,6 @@
         ctx.fillRect(0, yOf(res) - 4, plotW, 8);
       }
 
-      // Volume
       const step = plotW / view.length;
       if (state.layers.vol) {
         const maxV = Math.max(...view.map(x => x.v), 1);
@@ -716,7 +728,6 @@
         }
       }
 
-      // Candles
       for (let i = 0; i < view.length; i++) {
         const k = view[i];
         const cx = i * step + step * 0.5;
@@ -735,7 +746,6 @@
         ctx.fillRect(cx - bw / 2, top, bw, Math.max(1.5, bot - top));
       }
 
-      // EMAs
       if (state.layers.ema) {
         const drawLine = (arr, color) => {
           ctx.strokeStyle = color; ctx.lineWidth = 1.4; ctx.beginPath();
@@ -751,7 +761,6 @@
         drawLine(e50, '#a78bfa');
       }
 
-      // Active Trade Entry Arrow
       if (state.activeTrade) {
         const ty = yOf(state.activeTrade.entry);
         ctx.fillStyle = state.activeTrade.dir === 'UP' ? '#10b981' : '#ef4444';
@@ -759,7 +768,6 @@
         ctx.fillText(state.activeTrade.dir === 'UP' ? '▲' : '▼', plotW - 14, ty + 4);
       }
 
-      // Live Price Line + Badge
       const ly = yOf(liveCandle.c);
       ctx.setLineDash([4, 4]);
       ctx.strokeStyle = 'rgba(245,158,11,0.7)';
@@ -771,7 +779,6 @@
       ctx.font = 'bold 10px sans-serif';
       ctx.fillText(fmt(liveCandle.c, 0), plotW + 5, ly + 3);
 
-      // Subchart RSI (14) when toggled
       if (state.layers.osc) {
         const topOsc = padT + plotH + 14;
         const rsiArr = calcRSI(closes, 14);
@@ -790,7 +797,6 @@
     }
     requestAnimationFrame(drawChart);
 
-    // Analysis Logic (con freno RSI >= 80, veredicto de volatilidad y timer vivo)
     async function runAnalysis() {
       const btn = document.getElementById('runBtn');
       btn.textContent = 'Analizando...';
@@ -801,7 +807,7 @@
         const [c5, c15, c1h] = await Promise.all([
           fetchKlines('5m'), fetchKlines('15m'), fetchKlines('1h')
         ]);
-        const c = state.interval === '5m' ? c5 : (state.interval === '1h' ? c1h : state.candles);
+        const c = state.interval === '5m' ? c5 : (state.interval === '1h' ? c1h : (state.candles.length ? state.candles : c15));
         const closes = c.map(x => x.c);
         const last = c.at(-1);
         const rsi = calcRSI(closes, 14).at(-1);
@@ -927,7 +933,6 @@
     });
     document.getElementById('runBtn').addEventListener('click', runAnalysis);
 
-    // 1s Live Ticker + Unfrozen Thesis Countdown + Final Verdict
     setInterval(() => {
       const now = Date.now();
       document.getElementById('tickTxt').textContent = `tick: ${Math.floor((now - state.lastTickAt) / 1000)}s`;
@@ -970,7 +975,6 @@
       }
     }, 1000);
 
-    // Boot & Polling
     renderHistory();
     loadData(true);
     fetchExternalIntel();
