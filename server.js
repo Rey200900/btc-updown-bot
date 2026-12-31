@@ -24,6 +24,7 @@ const TF_CONFIG = {
     compressionAtrPct: 0.22,
     flatSpreadPct: 0.14,
     cascadeMovePct: 1.8,
+    minRvol: 0.50,
     minRemSec: 120,
     minCooldownMs: ALERT_COOLDOWN_MS
   },
@@ -34,6 +35,7 @@ const TF_CONFIG = {
     compressionAtrPct: 0.35,
     flatSpreadPct: 0.24,
     cascadeMovePct: 2.8,
+    minRvol: 0.65,
     minRemSec: 300,
     minCooldownMs: Math.max(ALERT_COOLDOWN_MS, 25 * 60 * 1000)
   }
@@ -89,7 +91,6 @@ async function getKlinesWithFallback(market, interval, limit = 80) {
   let klines = null;
   let source = "";
 
-  // 1) Binance
   try {
     const base =
       market === "spot"
@@ -105,7 +106,6 @@ async function getKlinesWithFallback(market, interval, limit = 80) {
     }
   } catch {}
 
-  // 2) OKX
   if (!klines) {
     try {
       const instId = market === "spot" ? "BTC-USDT" : "BTC-USDT-SWAP";
@@ -130,7 +130,6 @@ async function getKlinesWithFallback(market, interval, limit = 80) {
     } catch {}
   }
 
-  // 3) Bybit
   if (!klines) {
     try {
       const category = market === "spot" ? "spot" : "linear";
@@ -160,7 +159,6 @@ async function getKlinesWithFallback(market, interval, limit = 80) {
     return { klines, source, stale: false };
   }
 
-  // Caché reciente si los 3 exchanges tuvieron un corte breve
   if (hit && Date.now() - hit.ts < STALE_KLINES_MAX_MS) {
     return { klines: hit.data, source: `${hit.source}-cache`, stale: true };
   }
@@ -248,7 +246,6 @@ async function computeIntel(symbol = "BTCUSDT", market = "PERP") {
 
   let lastErr = "intel_failed";
 
-  // 1) Binance
   try {
     const base =
       market === "PERP" ? "https://fapi.binance.com" : "https://api.binance.com";
@@ -281,7 +278,6 @@ async function computeIntel(symbol = "BTCUSDT", market = "PERP") {
     lastErr = err?.message || "binance_intel_failed";
   }
 
-  // 2) OKX
   try {
     const instId = market === "SPOT" ? "BTC-USDT" : "BTC-USDT-SWAP";
     const j = await fetchJsonTimeout(
@@ -305,7 +301,6 @@ async function computeIntel(symbol = "BTCUSDT", market = "PERP") {
     lastErr = err?.message || "okx_intel_failed";
   }
 
-  // 3) Bybit
   try {
     const category = market === "SPOT" ? "spot" : "linear";
     const j = await fetchJsonTimeout(
@@ -329,7 +324,6 @@ async function computeIntel(symbol = "BTCUSDT", market = "PERP") {
     lastErr = err?.message || "bybit_intel_failed";
   }
 
-  // Caché reciente si todos los orderbooks fallaron por un instante
   if (cached && Date.now() - cached.ts < STALE_INTEL_MAX_MS) {
     return {
       ...cached.data,
@@ -437,12 +431,10 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
   const elapsedFrac = Math.min(1, Math.max(0.2, (now - last.t) / step));
   const rawRvol = last.v / Math.max(1e-9, avgVol);
   const prevRvol = prev.v / Math.max(1e-9, avgVol);
-  // Evita falsos "RVOL bajo" al recién abrir una vela de 15m/1h
   const rvol = elapsedFrac < 0.25 ? prevRvol : Math.min(5, rawRvol / elapsedFrac);
 
   const last6 = candles.slice(-7, -1);
-  const movePct6 =
-    ((last.c - last6[0].o) / Math.max(1e-9, last6[0].o)) * 100;
+  const movePct6 = ((last.c - last6[0].o) / Math.max(1e-9, last6[0].o)) * 100;
   const prevBodyPct = (Math.abs(prev.c - prev.o) / Math.max(1e-9, prev.o)) * 100;
 
   const intelAvailable = intel.source !== "degraded";
@@ -468,7 +460,7 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
     !overextended &&
     emaStacked &&
     align >= 2 &&
-    rvol >= 0.65 &&
+    rvol >= cfg.minRvol &&
     !intelContradicts
   ) {
     regime = "TENDENCIA_LIMPIA";
@@ -480,7 +472,7 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
   if (intelAgrees) score += 12;
   else if (intelContradicts) score -= 10;
   if (rvol >= 0.9) score += 8;
-  else if (rvol >= 0.65) score += 3;
+  else if (rvol >= cfg.minRvol) score += 3;
   else score -= 8;
   if (macdAgrees) score += 7;
   else score -= 5;
@@ -492,7 +484,7 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
   if (regime === "CASCADA_TRAMPA") reasons.push(`régimen cascada/trampa (ATR ${atrPct.toFixed(2)}%)`);
   if (regime === "COMPRESION") reasons.push("compresión de rango");
   if (overextended) reasons.push(`RSI extremo (${rsi.toFixed(1)})`);
-  if (rvol < 0.65) reasons.push(`RVOL bajo (${rvol.toFixed(2)}x)`);
+  if (rvol < cfg.minRvol) reasons.push(`RVOL bajo (${rvol.toFixed(2)}x)`);
   if (intelContradicts) reasons.push(`orderbook en contra (${intel.bias})`);
   if (remSec < cfg.minRemSec) reasons.push(`poco tiempo (${remSec}s)`);
   if (score < 70) reasons.push(`confluencia insuficiente (${score}/100)`);
@@ -501,7 +493,7 @@ async function evaluateTimeframeSetup(tf, intel, klineMap) {
     regime === "TENDENCIA_LIMPIA" &&
     align >= 2 &&
     score >= 70 &&
-    rvol >= 0.65 &&
+    rvol >= cfg.minRvol &&
     !highVol &&
     !overextended &&
     remSec >= cfg.minRemSec;
